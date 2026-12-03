@@ -1,0 +1,181 @@
+import { useState } from 'react'
+import { Database, Download, FileSpreadsheet, Pencil, Plus, Power, RotateCcw, Settings, ShieldCheck, Upload, Users } from 'lucide-react'
+import { Avatar, Badge, Button, Card, CardHeader, Confirm, Field, Input, Modal, PageHeader, Select, Table, Tabs, cx } from '../components/ui'
+import { act, getState, replaceState, resetDemo, toast, useStore } from '../data/store'
+import { saveUser, toggleUser, updateSettings } from '../data/services'
+import { productLabel } from '../data/selectors'
+import { dateTimeFr } from '../domain/format'
+import type { Role, User } from '../domain/types'
+import { downloadBlob, toCsv } from '../utils/export'
+import { useAuditList } from './Misc'
+
+export function Admin() {
+  const [tab, setTab] = useState<'users' | 'settings' | 'audit' | 'backup'>('users')
+  return (
+    <div>
+      <PageHeader title="Administration" subtitle="Utilisateurs, paramètres, audit et sauvegarde" icon={Settings} />
+      <div className="mb-6"><Tabs value={tab} onChange={setTab} items={[{ value: 'users', label: 'Utilisateurs' }, { value: 'settings', label: 'Paramètres' }, { value: 'audit', label: "Journal d'audit" }, { value: 'backup', label: 'Sauvegarde' }]} /></div>
+      {tab === 'users' && <UsersTab />}
+      {tab === 'settings' && <SettingsTab />}
+      {tab === 'audit' && <AuditTab />}
+      {tab === 'backup' && <BackupTab />}
+    </div>
+  )
+}
+
+function UsersTab() {
+  const s = useStore((x) => x)
+  const [edit, setEdit] = useState<User | 'new' | null>(null)
+  return (
+    <Card>
+      <CardHeader title="Comptes" subtitle={`${s.users.filter((u) => u.active).length} actifs`} icon={Users} action={<Button size="sm" icon={Plus} onClick={() => setEdit('new')}>Inviter</Button>} />
+      <Table head={['Utilisateur', 'Rôle', 'Connexion', 'Statut', '']}>
+        {s.users.map((u) => (
+          <tr key={u.id} className={cx(!u.active && 'opacity-50')}>
+            <td className="px-4 py-3"><div className="flex items-center gap-3"><Avatar name={u.displayName} /><div><p className="font-medium text-navy">{u.displayName}</p><p className="text-xs text-slate-500">{u.email}</p></div></div></td>
+            <td className="px-4 py-3"><Badge tone={u.role === 'manager' ? 'primary' : 'neutral'}>{u.role === 'manager' ? 'Responsable' : 'Opérateur'}</Badge></td>
+            <td className="px-4 py-3 text-slate-500">{u.authProvider === 'google' ? 'Google' : 'E-mail'}</td>
+            <td className="px-4 py-3"><Badge tone={u.active ? 'success' : 'neutral'} dot>{u.active ? 'Actif' : 'Désactivé'}</Badge></td>
+            <td className="px-4 py-3 text-right whitespace-nowrap">
+              <Button size="sm" variant="ghost" onClick={() => setEdit(u)} title="Modifier"><Pencil className="size-4" /></Button>
+              {u.id !== s.currentUserId && <Button size="sm" variant="ghost" title={u.active ? 'Désactiver' : 'Activer'} onClick={() => act((d, c) => toggleUser(d, c, u.id), { success: 'Compte mis à jour.' })}><Power className="size-4" /></Button>}
+            </td>
+          </tr>
+        ))}
+      </Table>
+      {edit && <UserModal user={edit === 'new' ? undefined : edit} onClose={() => setEdit(null)} />}
+    </Card>
+  )
+}
+
+function UserModal({ user, onClose }: { user?: User; onClose: () => void }) {
+  const [f, setF] = useState({ displayName: user?.displayName ?? '', email: user?.email ?? '', role: (user?.role ?? 'operator') as Role })
+  return (
+    <Modal open onClose={onClose} title={user ? 'Modifier le compte' : 'Nouveau compte'} footer={<><Button variant="secondary" onClick={onClose}>Annuler</Button><Button onClick={() => { if (act((d, c) => saveUser(d, c, f, user?.id), { success: 'Compte enregistré.' }) !== undefined) onClose() }}>Enregistrer</Button></>}>
+      <div className="space-y-4">
+        <Field label="Nom affiché"><Input value={f.displayName} onChange={(e) => setF({ ...f, displayName: e.target.value })} /></Field>
+        <Field label="E-mail"><Input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
+        <Field label="Rôle"><Select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value as Role })}><option value="operator">Opérateur</option><option value="manager">Responsable</option></Select></Field>
+      </div>
+    </Modal>
+  )
+}
+
+function SettingsTab() {
+  const st = useStore((x) => x.settings)
+  const locations = useStore((x) => x.locations)
+  const [f, setF] = useState(st)
+  const toggle = (k: 'blindCount' | 'operatorCanValidateInvoice' | 'operatorCanSeeReports', label: string, hint: string) => (
+    <label className="flex items-start justify-between gap-4 rounded-xl ring-1 ring-slate-200 p-4 cursor-pointer">
+      <span><span className="block text-sm font-medium text-navy">{label}</span><span className="text-xs text-slate-500">{hint}</span></span>
+      <input type="checkbox" checked={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.checked })} className="mt-1 size-5 accent-primary" />
+    </label>
+  )
+  return (
+    <div className="grid lg:grid-cols-2 gap-6">
+      <Card className="p-5 space-y-4">
+        <h3 className="font-semibold text-navy">Pharmacie</h3>
+        <Field label="Nom"><Input value={f.pharmacyName} onChange={(e) => setF({ ...f, pharmacyName: e.target.value })} /></Field>
+        <Field label="Adresse"><Input value={f.address} onChange={(e) => setF({ ...f, address: e.target.value })} /></Field>
+        <Field label="Téléphone"><Input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
+        <Field label="Emplacement de vente par défaut"><Select value={f.defaultSaleLocationId} onChange={(e) => setF({ ...f, defaultSaleLocationId: e.target.value })}>{locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</Select></Field>
+      </Card>
+      <Card className="p-5 space-y-4">
+        <h3 className="font-semibold text-navy">Règles</h3>
+        <div className="grid grid-cols-2 gap-4">
+          <Field label="Alerte péremption (jours)"><Input type="number" min={1} value={f.expiryAlertDays} onChange={(e) => setF({ ...f, expiryAlertDays: Number(e.target.value) })} /></Field>
+          <Field label="Historique de prévision (jours)"><Input type="number" min={7} value={f.forecastDays} onChange={(e) => setF({ ...f, forecastDays: Number(e.target.value) })} /></Field>
+        </div>
+        {toggle("blindCount", "Comptage aveugle par défaut", "Masque les quantités théoriques pendant l'inventaire")}
+        {toggle("operatorCanValidateInvoice", "Les opérateurs peuvent valider les factures", "Sinon, validation responsable uniquement")}
+        {toggle("operatorCanSeeReports", "Les opérateurs voient les rapports", "Accès aux rapports complets")}
+      </Card>
+      <div className="lg:col-span-2 flex justify-end"><Button onClick={() => act((d, c) => updateSettings(d, c, f), { success: 'Paramètres enregistrés.' })}>Enregistrer les paramètres</Button></div>
+    </div>
+  )
+}
+
+function AuditTab() {
+  const users = useStore((x) => x.users)
+  const [filter, setFilter] = useState('')
+  const [ctrl, setCtrl] = useState(false)
+  const list = useAuditList(filter, ctrl)
+  return (
+    <Card>
+      <div className="flex flex-wrap items-center gap-3 p-4 border-b border-slate-100">
+        <Select value={filter} onChange={(e) => setFilter(e.target.value)} className="!w-auto">
+          <option value="">Toutes les actions</option>
+          {['sale', 'invoice', 'stock', 'inventory', 'cash', 'expense', 'product', 'user', 'settings', 'auth', 'controlled', 'backup'].map((x) => <option key={x} value={x}>{x}</option>)}
+        </Select>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={ctrl} onChange={(e) => setCtrl(e.target.checked)} className="accent-violet-600" /> Produits contrôlés uniquement</label>
+        <p className="ml-auto text-xs text-slate-500 flex items-center gap-1"><ShieldCheck className="size-3.5" /> Journal en ajout seul — aucune modification ni suppression</p>
+      </div>
+      <Table head={['Date', 'Utilisateur', 'Action', 'Entité', 'Détails']}>
+        {list.map((l) => (
+          <tr key={l.id}>
+            <td className="px-4 py-2.5 whitespace-nowrap text-slate-500">{dateTimeFr(l.createdAt)}</td>
+            <td className="px-4 py-2.5 whitespace-nowrap">{users.find((u) => u.id === l.actorId)?.displayName}</td>
+            <td className="px-4 py-2.5"><code className={cx('text-xs rounded px-1.5 py-0.5', l.controlled ? 'bg-violet-50 text-violet-700' : 'bg-slate-100 text-slate-700')}>{l.action}</code></td>
+            <td className="px-4 py-2.5 text-xs text-slate-500">{l.entityType}</td>
+            <td className="px-4 py-2.5 text-xs text-slate-500 max-w-md truncate font-mono">{Object.keys(l.metadata).length ? JSON.stringify(l.metadata) : ''}</td>
+          </tr>
+        ))}
+      </Table>
+    </Card>
+  )
+}
+
+function BackupTab() {
+  const [reset, setReset] = useState(false)
+  const [restore, setRestore] = useState<File | null>(null)
+  const exportJson = () => {
+    act((d, c) => { d.auditLogs.unshift({ id: 'aud_' + Date.now(), actorId: c.actor.id, action: 'backup.export', entityType: 'backup', entityId: '*', metadata: {}, createdAt: c.now }) })
+    downloadBlob(`sauvegarde_pharmacie_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(getState(), null, 1), 'application/json')
+  }
+  const exportExcel = () => {
+    const s = getState()
+    const name = (id: string) => s.users.find((u) => u.id === id)?.displayName ?? ''
+    const sections: [string, string[], (string | number)[][]][] = [
+      ['PRODUITS', ['Produit', 'Forme', 'Prix/u.', 'Seuil', 'Contrôlé'], s.products.map((p) => [productLabel(p), p.form, p.salePriceBase, p.threshold, p.controlled ? 'oui' : 'non'])],
+      ['LOTS', ['Produit', 'Lot', 'Péremption', 'Coût/u.', 'Statut'], s.lots.map((l) => [productLabel(s.products.find((p) => p.id === l.productId)!), l.batchNumber ?? '', l.expiryDate, l.purchasePriceBase, l.status])],
+      ['VENTES', ['N°', 'Date', 'Total', 'Vendeur'], s.sales.map((x) => [x.number, x.createdAt, x.total, name(x.createdBy)])],
+      ['DÉPENSES', ['Date', 'Catégorie', 'Motif', 'Montant', 'Statut'], s.expenses.map((e) => [e.date, e.category, e.note, e.amount, e.status])],
+    ]
+    const csv = sections.map(([t, h, r]) => `${t}\r\n${toCsv(h, r)}`).join('\r\n\r\n')
+    downloadBlob(`export_pharmacie_${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + csv, 'text/csv;charset=utf-8')
+  }
+  return (
+    <div className="grid md:grid-cols-3 gap-6">
+      <Card className="p-6">
+        <span className="grid size-12 place-items-center rounded-2xl bg-primary-50 text-primary"><Database className="size-6" /></span>
+        <h3 className="mt-4 font-semibold text-navy">Sauvegarde complète</h3>
+        <p className="text-sm text-slate-500 mt-1">Toutes les données (JSON), restaurables à l'identique.</p>
+        <Button className="mt-5 w-full" icon={Download} onClick={exportJson}>Télécharger</Button>
+      </Card>
+      <Card className="p-6">
+        <span className="grid size-12 place-items-center rounded-2xl bg-emerald-50 text-success"><FileSpreadsheet className="size-6" /></span>
+        <h3 className="mt-4 font-semibold text-navy">Export Excel</h3>
+        <p className="text-sm text-slate-500 mt-1">Produits, lots, ventes et dépenses dans un fichier lisible par Excel.</p>
+        <Button className="mt-5 w-full" variant="secondary" icon={Download} onClick={exportExcel}>Exporter</Button>
+      </Card>
+      <Card className="p-6">
+        <span className="grid size-12 place-items-center rounded-2xl bg-amber-50 text-warning"><Upload className="size-6" /></span>
+        <h3 className="mt-4 font-semibold text-navy">Restauration</h3>
+        <p className="text-sm text-slate-500 mt-1">Remplace toutes les données locales par une sauvegarde.</p>
+        <label className="mt-5 flex h-10 items-center justify-center gap-2 rounded-xl ring-1 ring-slate-200 text-sm font-medium cursor-pointer hover:bg-slate-50">
+          <Upload className="size-4" /> Choisir un fichier
+          <input type="file" accept="application/json" className="hidden" onChange={(e) => setRestore(e.target.files?.[0] ?? null)} />
+        </label>
+        <Button className="mt-2 w-full" variant="ghost" icon={RotateCcw} onClick={() => setReset(true)}>Réinitialiser la démo</Button>
+      </Card>
+      <Confirm open={!!restore} onClose={() => setRestore(null)} danger title="Restaurer cette sauvegarde ?" confirmLabel="Restaurer"
+        text={`Toutes les données actuelles seront remplacées par « ${restore?.name} ». Exportez d'abord une sauvegarde si nécessaire.`}
+        onConfirm={async () => {
+          try { replaceState(JSON.parse(await restore!.text())); toast('Sauvegarde restaurée.', 'success') } catch (e) { toast(`Restauration impossible : ${(e as Error).message}`, 'danger') }
+          setRestore(null)
+        }} />
+      <Confirm open={reset} onClose={() => setReset(false)} danger title="Réinitialiser les données de démonstration ?" confirmLabel="Réinitialiser"
+        text="Toutes les données locales seront remplacées par le jeu de démonstration fictif." onConfirm={() => { resetDemo(); setReset(false); toast('Démo réinitialisée.', 'success') }} />
+    </div>
+  )
+}

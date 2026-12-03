@@ -1,0 +1,298 @@
+// Modèle de données — aligné sur la section 16 du dossier de spécifications.
+// Toutes les quantités sont exprimées dans l'unité canonique (RG-003).
+
+export type Role = 'manager' | 'operator'
+export type UnitType = 'box' | 'blister' | 'unit'
+
+export interface User {
+  id: string
+  displayName: string
+  email: string
+  role: Role
+  active: boolean
+  authProvider: 'password' | 'google'
+  createdAt: string
+}
+
+export interface ProductUnit {
+  unitType: UnitType
+  factorToBaseUnit: number
+  barcode?: string
+  isDefaultSaleUnit: boolean
+}
+
+export interface Product {
+  id: string
+  name: string
+  dosage: string
+  form: string
+  categoryId: string
+  /** Prix de vente par unité canonique, en CDF */
+  salePriceBase: number
+  /** Seuil d'alerte en unités canoniques */
+  threshold: number
+  controlled: boolean
+  barcodes: string[]
+  aliases: string[]
+  units: ProductUnit[]
+  active: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface Category { id: string; name: string; color: string }
+
+export interface Location { id: string; name: string; type: 'counter' | 'storage' | 'depot'; active: boolean }
+
+export interface Supplier {
+  id: string
+  name: string
+  phone: string
+  email?: string
+  address?: string
+  contactName?: string
+  active: boolean
+  createdAt: string
+}
+
+export type LotStatus = 'active' | 'archived'
+
+export interface Lot {
+  id: string
+  productId: string
+  invoiceId?: string
+  batchNumber?: string
+  expiryDate: string // YYYY-MM-DD
+  purchasePriceBase: number
+  status: LotStatus
+  createdAt: string
+}
+
+export interface StockBalance { lotId: string; locationId: string; productId: string; quantityBase: number }
+
+export type MovementType =
+  | 'purchase_in' | 'sale_out' | 'sale_reversal' | 'customer_return' | 'supplier_return'
+  | 'transfer_out' | 'transfer_in' | 'adjustment' | 'inventory_adjustment' | 'expiry_archive'
+
+export interface StockMovement {
+  id: string
+  productId: string
+  lotId: string
+  locationId: string
+  type: MovementType
+  quantityDeltaBase: number
+  reason?: string
+  sourceType: string
+  sourceId: string
+  actorId: string
+  createdAt: string
+  linkedMovementId?: string
+}
+
+export interface SaleAllocation { lotId: string; locationId: string; quantityBase: number; purchasePriceSnapshot: number }
+
+export interface SaleItem {
+  productId: string
+  saleUnit: UnitType
+  saleQty: number
+  baseQty: number
+  unitPrice: number // prix par unité de vente
+  lineTotal: number
+  allocations: SaleAllocation[]
+  /** quantité vendue hors stock (exception responsable) */
+  uncoveredBase?: number
+}
+
+export type SaleStatus = 'validated' | 'reversed'
+
+export interface Sale {
+  id: string
+  number: string
+  status: SaleStatus
+  items: SaleItem[]
+  total: number
+  createdBy: string
+  createdAt: string
+  operationId: string
+  offline: boolean
+  reversalOf?: string
+  reversedBy?: string
+  exception?: { justification: string; approvedBy: string }
+}
+
+export interface CustomerReturn {
+  id: string
+  saleId: string
+  productId: string
+  quantityBase: number
+  amount: number
+  reason: string
+  locationId: string
+  lotId: string
+  approvedBy: string
+  createdAt: string
+}
+
+export type InvoiceStatus = 'draft' | 'validated'
+export type PaymentStatus = 'unpaid' | 'partial' | 'paid'
+
+export interface InvoiceLine {
+  id: string
+  productId: string
+  quantityBase: number
+  purchasePriceBase: number
+  expiryDate: string
+  batchNumber?: string
+  rawName?: string
+  confidence?: number
+}
+
+export interface SupplierPayment { id: string; amount: number; paidAt: string; method: string; createdBy: string }
+
+export interface Invoice {
+  id: string
+  supplierId: string
+  invoiceNumber: string
+  invoiceDate: string
+  status: InvoiceStatus
+  locationId: string
+  lines: InvoiceLine[]
+  declaredTotal: number
+  total: number
+  payments: SupplierPayment[]
+  createdBy: string
+  createdAt: string
+  validatedBy?: string
+  validatedAt?: string
+  fromOcr?: boolean
+}
+
+export interface Expense {
+  id: string
+  category: string
+  amount: number
+  date: string
+  note: string
+  createdBy: string
+  createdAt: string
+  status: 'active' | 'cancelled'
+}
+
+export interface CashClosure {
+  id: string
+  date: string
+  sales: number
+  expenses: number
+  supplierPayments: number
+  theoretical: number
+  physical: number
+  difference: number
+  note?: string
+  closedBy: string
+  closedAt: string
+}
+
+export interface InventoryItem {
+  productId: string
+  lotId: string
+  locationId: string
+  theoreticalQty: number
+  countedQty: number | null
+  justification?: string
+}
+
+export interface InventorySession {
+  id: string
+  name: string
+  scope: 'location' | 'category' | 'full'
+  locationId?: string
+  categoryId?: string
+  blind: boolean
+  status: 'open' | 'closed'
+  items: InventoryItem[]
+  startedAt: string
+  startedBy: string
+  closedAt?: string
+  closedBy?: string
+}
+
+export type NotificationType = 'out_of_stock' | 'low_stock' | 'expiry' | 'expired' | 'debt' | 'anomaly'
+export type Severity = 'info' | 'warning' | 'danger'
+
+export interface AppNotification {
+  id: string
+  key: string
+  type: NotificationType
+  severity: Severity
+  entityType: string
+  entityId: string
+  title: string
+  body: string
+  status: 'unread' | 'read' | 'processed'
+  createdAt: string
+}
+
+export interface Attendance { id: string; userId: string; checkInAt: string; checkOutAt?: string; dateKey: string }
+
+export interface PriceHistory {
+  id: string
+  productId: string
+  priceType: 'sale' | 'purchase'
+  oldValue: number | null
+  newValue: number
+  sourceId?: string
+  changedBy: string
+  changedAt: string
+}
+
+export interface AuditLog {
+  id: string
+  actorId: string
+  action: string
+  entityType: string
+  entityId: string
+  metadata: Record<string, unknown>
+  createdAt: string
+  controlled?: boolean
+}
+
+export interface SyncOp { operationId: string; kind: string; entityId: string; createdAt: string }
+
+export interface Settings {
+  pharmacyName: string
+  address: string
+  phone: string
+  expiryAlertDays: number
+  blindCount: boolean
+  operatorCanValidateInvoice: boolean
+  operatorCanSeeReports: boolean
+  defaultSaleLocationId: string
+  forecastDays: number
+}
+
+export interface AppState {
+  version: number
+  users: User[]
+  currentUserId: string | null
+  categories: Category[]
+  products: Product[]
+  locations: Location[]
+  suppliers: Supplier[]
+  lots: Lot[]
+  balances: StockBalance[]
+  movements: StockMovement[]
+  sales: Sale[]
+  customerReturns: CustomerReturn[]
+  invoices: Invoice[]
+  expenses: Expense[]
+  cashClosures: CashClosure[]
+  inventories: InventorySession[]
+  notifications: AppNotification[]
+  attendance: Attendance[]
+  priceHistory: PriceHistory[]
+  auditLogs: AuditLog[]
+  syncQueue: SyncOp[]
+  processedOps: string[]
+  settings: Settings
+  counters: { sale: number; invoice: number }
+}

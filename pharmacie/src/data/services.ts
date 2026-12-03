@@ -1,0 +1,540 @@
+// Services métier — fonctions qui mutent un brouillon d'état de manière atomique.
+// Si une fonction lève une DomainError, le brouillon est abandonné (aucune écriture partielle).
+import type {
+  AppState, Invoice, InvoiceLine, InventorySession, MovementType, Product, Role, Sale, SaleItem,
+  StockMovement, UnitType, User,
+} from '../domain/types'
+import { DomainError, allocateFEFO, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice } from '../domain/rules'
+import { uid } from '../domain/format'
+
+export interface Ctx { actor: User; now: string; online: boolean }
+
+// ---------- Autorisation (deny-by-default) ----------
+type Capability =
+  | 'sale.create' | 'sale.noStock' | 'sale.reverse' | 'return.validate' | 'invoice.create' | 'invoice.validate'
+  | 'stock.adjust' | 'stock.transfer' | 'inventory.count' | 'inventory.close' | 'users.manage' | 'catalog.edit'
+  | 'reports.view' | 'backup.restore' | 'expense.create' | 'cash.close' | 'settings.edit' | 'controlled.view'
+
+const MATRIX: Record<Capability, Role[]> = {
+  'sale.create': ['manager', 'operator'],
+  'sale.noStock': ['manager'],
+  'sale.reverse': ['manager'],
+  'return.validate': ['manager'],
+  'invoice.create': ['manager', 'operator'],
+  'invoice.validate': ['manager'],
+  'stock.adjust': ['manager'],
+  'stock.transfer': ['manager', 'operator'],
+  'inventory.count': ['manager', 'operator'],
+  'inventory.close': ['manager'],
+  'users.manage': ['manager'],
+  'catalog.edit': ['manager'],
+  'reports.view': ['manager'],
+  'backup.restore': ['manager'],
+  'expense.create': ['manager', 'operator'],
+  'cash.close': ['manager'],
+  'settings.edit': ['manager'],
+  'controlled.view': ['manager'],
+}
+
+export function can(s: AppState, user: User | undefined, cap: Capability): boolean {
+  if (!user || !user.active) return false
+  if (cap === 'invoice.validate' && user.role === 'operator') return s.settings.operatorCanValidateInvoice
+  if (cap === 'reports.view' && user.role === 'operator') return s.settings.operatorCanSeeReports
+  return MATRIX[cap]?.includes(user.role) ?? false
+}
+
+function authorize(s: AppState, ctx: Ctx, cap: Capability) {
+  if (!can(s, ctx.actor, cap)) throw new DomainError('PERMISSION_DENIED', "Vous n'avez pas les droits pour cette opération.")
+}
+
+// ---------- Audit & mouvements ----------
+export function audit(s: AppState, ctx: Ctx, action: string, entityType: string, entityId: string, metadata: Record<string, unknown> = {}, controlled = false) {
+  s.auditLogs.unshift({ id: uid('aud_'), actorId: ctx.actor.id, action, entityType, entityId, metadata, createdAt: ctx.now, controlled })
+}
+
+function move(s: AppState, ctx: Ctx, m: Omit<StockMovement, 'id' | 'actorId' | 'createdAt'>): StockMovement {
+  let bal = s.balances.find((b) => b.lotId === m.lotId && b.locationId === m.locationId)
+  if (!bal) {
+    bal = { lotId: m.lotId, locationId: m.locationId, productId: m.productId, quantityBase: 0 }
+    s.balances.push(bal)
+  }
+  bal.quantityBase += m.quantityDeltaBase
+  const mv: StockMovement = { ...m, id: uid('mv_'), actorId: ctx.actor.id, createdAt: ctx.now }
+  s.movements.unshift(mv)
+  const product = s.products.find((p) => p.id === m.productId)
+  if (product?.controlled) audit(s, ctx, `controlled.${m.type}`, 'stock_movement', mv.id, { productId: m.productId, delta: m.quantityDeltaBase }, true)
+  return mv
+}
+
+function getProduct(s: AppState, id: string): Product {
+  const p = s.products.find((x) => x.id === id)
+  if (!p) throw new DomainError('NOT_FOUND', 'Produit introuvable.')
+  return p
+}
+
+/** Contrat d'idempotence (18.1). */
+function guardOp(s: AppState, operationId: string) {
+  if (s.processedOps.includes(operationId)) throw new DomainError('ALREADY_PROCESSED', 'Opération déjà enregistrée.')
+  s.processedOps.push(operationId)
+  if (s.processedOps.length > 5000) s.processedOps.splice(0, s.processedOps.length - 5000)
+}
+
+// ---------- Catalogue ----------
+export interface ProductInput {
+  name: string; dosage: string; form: string; categoryId: string; salePriceBase: number; threshold: number
+  controlled: boolean; barcodes: string[]; aliases: string[]
+  units: { unitType: UnitType; factorToBaseUnit: number; isDefaultSaleUnit: boolean }[]
+}
+
+export function findDuplicates(s: AppState, name: string, barcodes: string[], excludeId?: string) {
+  return s.products.filter((p) => p.id !== excludeId && (
+    similarity(`${p.name} ${p.dosage}`, name) > 0.82 || p.barcodes.some((b) => barcodes.includes(b))))
+}
+
+export function saveProduct(s: AppState, ctx: Ctx, input: ProductInput, id?: string): Product {
+  authorize(s, ctx, 'catalog.edit')
+  if (!input.name.trim()) throw new DomainError('VALIDATION_ERROR', 'Le nom est obligatoire.')
+  if (!(input.salePriceBase > 0)) throw new DomainError('VALIDATION_ERROR', 'Le prix de vente doit être positif.')
+  if (input.units.length === 0 || input.units.some((u) => !(u.factorToBaseUnit > 0) || !Number.isInteger(u.factorToBaseUnit)))
+    throw new DomainError('VALIDATION_ERROR', 'Les facteurs de conversion doivent être des entiers positifs.')
+  const codes = input.barcodes.map((b) => b.trim()).filter(Boolean)
+  const clash = s.products.find((p) => p.id !== id && p.barcodes.some((b) => codes.includes(b)))
+  if (clash) throw new DomainError('DUPLICATE_SUSPECTED', `Code-barres déjà utilisé par « ${clash.name} ».`)
+
+  if (id) {
+    const p = getProduct(s, id)
+    if (p.salePriceBase !== input.salePriceBase) {
+      s.priceHistory.unshift({ id: uid('ph_'), productId: id, priceType: 'sale', oldValue: p.salePriceBase, newValue: input.salePriceBase, changedBy: ctx.actor.id, changedAt: ctx.now })
+    }
+    Object.assign(p, { ...input, barcodes: codes, units: input.units.map((u) => ({ ...u })), updatedAt: ctx.now })
+    audit(s, ctx, 'product.update', 'product', id, { name: p.name }, p.controlled)
+    return p
+  }
+  const p: Product = { id: uid('p_'), ...input, barcodes: codes, active: true, createdAt: ctx.now, updatedAt: ctx.now }
+  s.products.push(p)
+  s.priceHistory.unshift({ id: uid('ph_'), productId: p.id, priceType: 'sale', oldValue: null, newValue: p.salePriceBase, changedBy: ctx.actor.id, changedAt: ctx.now })
+  audit(s, ctx, 'product.create', 'product', p.id, { name: p.name }, p.controlled)
+  return p
+}
+
+export function toggleProduct(s: AppState, ctx: Ctx, id: string) {
+  authorize(s, ctx, 'catalog.edit')
+  const p = getProduct(s, id)
+  p.active = !p.active
+  audit(s, ctx, p.active ? 'product.activate' : 'product.deactivate', 'product', id)
+}
+
+// ---------- Ventes ----------
+export interface CartLine { productId: string; unit: UnitType; qty: number }
+
+export function previewSale(s: AppState, lines: CartLine[], locationId: string) {
+  // Allocation FEFO globale en tenant compte des lignes multiples d'un même produit
+  const balances = s.balances.map((b) => ({ ...b }))
+  return lines.map((l) => {
+    const product = getProduct(s, l.productId)
+    const baseQty = toBase(product, l.unit, l.qty)
+    const res = allocateFEFO(l.productId, baseQty, locationId, balances, s.lots)
+    for (const a of res.allocations) {
+      const b = balances.find((x) => x.lotId === a.lotId && x.locationId === a.locationId)!
+      b.quantityBase -= a.quantityBase
+    }
+    return { line: l, product, baseQty, ...res }
+  })
+}
+
+export function createSale(
+  s: AppState, ctx: Ctx,
+  args: { lines: CartLine[]; locationId: string; operationId: string; exceptionJustification?: string },
+): Sale {
+  authorize(s, ctx, 'sale.create')
+  if (args.lines.length === 0) throw new DomainError('VALIDATION_ERROR', 'Le panier est vide.')
+  guardOp(s, args.operationId)
+  const preview = previewSale(s, args.lines, args.locationId)
+  const missing = preview.filter((p) => p.missing > 0)
+  if (missing.length) {
+    if (!can(s, ctx.actor, 'sale.noStock'))
+      throw new DomainError('STOCK_INSUFFICIENT', `Stock vendable insuffisant : ${missing.map((m) => m.product.name).join(', ')}.`)
+    if (!args.exceptionJustification?.trim())
+      throw new DomainError('VALIDATION_ERROR', 'Une justification est obligatoire pour une vente sans stock.')
+  }
+  s.counters.sale += 1
+  const sale: Sale = {
+    id: uid('s_'),
+    number: `V-${String(s.counters.sale).padStart(5, '0')}`,
+    status: 'validated',
+    items: [],
+    total: 0,
+    createdBy: ctx.actor.id,
+    createdAt: ctx.now,
+    operationId: args.operationId,
+    offline: !ctx.online,
+  }
+  for (const p of preview) {
+    const price = unitPrice(p.product, p.line.unit)
+    const item: SaleItem = {
+      productId: p.product.id, saleUnit: p.line.unit, saleQty: p.line.qty, baseQty: p.baseQty,
+      unitPrice: price, lineTotal: Math.round(price * p.line.qty), allocations: p.allocations,
+      uncoveredBase: p.missing || undefined,
+    }
+    sale.items.push(item)
+    sale.total += item.lineTotal
+    for (const a of p.allocations) {
+      move(s, ctx, { productId: p.product.id, lotId: a.lotId, locationId: a.locationId, type: 'sale_out', quantityDeltaBase: -a.quantityBase, sourceType: 'sale', sourceId: sale.id })
+    }
+  }
+  if (missing.length) {
+    sale.exception = { justification: args.exceptionJustification!.trim(), approvedBy: ctx.actor.id }
+    audit(s, ctx, 'sale.no_stock_exception', 'sale', sale.id, { justification: sale.exception.justification, products: missing.map((m) => m.product.name) })
+    notify(s, ctx, { key: `anomaly:${sale.id}`, type: 'anomaly', severity: 'warning', entityType: 'sale', entityId: sale.id, title: 'Vente sans stock autorisée', body: `${sale.number} — ${sale.exception.justification}` })
+  }
+  s.sales.unshift(sale)
+  if (!ctx.online) s.syncQueue.push({ operationId: args.operationId, kind: 'sale.create', entityId: sale.id, createdAt: ctx.now })
+  audit(s, ctx, 'sale.validate', 'sale', sale.id, { total: sale.total, offline: !ctx.online })
+  return sale
+}
+
+/** RG-005 : annulation par contre-opération liée. */
+export function reverseSale(s: AppState, ctx: Ctx, saleId: string, reason: string) {
+  authorize(s, ctx, 'sale.reverse')
+  if (!reason.trim()) throw new DomainError('VALIDATION_ERROR', "Le motif d'annulation est obligatoire.")
+  const sale = s.sales.find((x) => x.id === saleId)
+  if (!sale || sale.status !== 'validated' || sale.reversalOf) throw new DomainError('VALIDATION_ERROR', 'Cette vente ne peut pas être annulée.')
+  s.counters.sale += 1
+  const rev: Sale = {
+    id: uid('s_'), number: `A-${String(s.counters.sale).padStart(5, '0')}`, status: 'validated',
+    items: sale.items.map((i) => ({ ...i, saleQty: -i.saleQty, baseQty: -i.baseQty, lineTotal: -i.lineTotal })),
+    total: -sale.total, createdBy: ctx.actor.id, createdAt: ctx.now, operationId: uid('op_'), offline: !ctx.online, reversalOf: sale.id,
+  }
+  for (const i of sale.items) for (const a of i.allocations) {
+    move(s, ctx, { productId: i.productId, lotId: a.lotId, locationId: a.locationId, type: 'sale_reversal', quantityDeltaBase: a.quantityBase, reason, sourceType: 'sale', sourceId: rev.id })
+  }
+  sale.status = 'reversed'
+  sale.reversedBy = rev.id
+  s.sales.unshift(rev)
+  audit(s, ctx, 'sale.reverse', 'sale', sale.id, { reason, reversalId: rev.id })
+}
+
+/** F-037 / RG-009 : retour client avec validation responsable. */
+export function customerReturn(s: AppState, ctx: Ctx, args: { saleId: string; productId: string; quantityBase: number; reason: string; restock: boolean }) {
+  authorize(s, ctx, 'return.validate')
+  const sale = s.sales.find((x) => x.id === args.saleId)
+  if (!sale || sale.status !== 'validated' || sale.reversalOf) throw new DomainError('NOT_FOUND', 'Vente d’origine introuvable ou annulée.')
+  const item = sale.items.find((i) => i.productId === args.productId)
+  if (!item) throw new DomainError('VALIDATION_ERROR', 'Produit absent de la vente.')
+  const already = s.customerReturns.filter((r) => r.saleId === sale.id && r.productId === args.productId).reduce((a, r) => a + r.quantityBase, 0)
+  if (!(args.quantityBase > 0) || args.quantityBase + already > item.baseQty) throw new DomainError('VALIDATION_ERROR', 'Quantité de retour invalide.')
+  if (!args.reason.trim()) throw new DomainError('VALIDATION_ERROR', 'Le motif est obligatoire.')
+  const alloc = item.allocations[0]
+  const amount = Math.round((item.lineTotal / item.baseQty) * args.quantityBase)
+  const id = uid('ret_')
+  if (args.restock && alloc) {
+    move(s, ctx, { productId: args.productId, lotId: alloc.lotId, locationId: alloc.locationId, type: 'customer_return', quantityDeltaBase: args.quantityBase, reason: args.reason, sourceType: 'customer_return', sourceId: id })
+  }
+  s.customerReturns.unshift({ id, saleId: sale.id, productId: args.productId, quantityBase: args.quantityBase, amount, reason: args.reason, locationId: alloc?.locationId ?? '', lotId: alloc?.lotId ?? '', approvedBy: ctx.actor.id, createdAt: ctx.now })
+  audit(s, ctx, 'customer_return.validate', 'sale', sale.id, { productId: args.productId, quantityBase: args.quantityBase, amount, restock: args.restock })
+}
+
+// ---------- Stock ----------
+export function transferStock(s: AppState, ctx: Ctx, args: { lotId: string; from: string; to: string; quantityBase: number }) {
+  authorize(s, ctx, 'stock.transfer')
+  if (args.from === args.to) throw new DomainError('VALIDATION_ERROR', 'Les emplacements source et destination doivent différer.')
+  const bal = s.balances.find((b) => b.lotId === args.lotId && b.locationId === args.from)
+  if (!bal || bal.quantityBase < args.quantityBase || !(args.quantityBase > 0)) throw new DomainError('STOCK_INSUFFICIENT', 'Quantité insuffisante dans l’emplacement source.')
+  const out = move(s, ctx, { productId: bal.productId, lotId: args.lotId, locationId: args.from, type: 'transfer_out', quantityDeltaBase: -args.quantityBase, sourceType: 'transfer', sourceId: args.lotId })
+  const inn = move(s, ctx, { productId: bal.productId, lotId: args.lotId, locationId: args.to, type: 'transfer_in', quantityDeltaBase: args.quantityBase, sourceType: 'transfer', sourceId: args.lotId, linkedMovementId: out.id })
+  out.linkedMovementId = inn.id
+  audit(s, ctx, 'stock.transfer', 'lot', args.lotId, args)
+}
+
+export function adjustStock(s: AppState, ctx: Ctx, args: { lotId: string; locationId: string; delta: number; reason: string }) {
+  authorize(s, ctx, 'stock.adjust')
+  if (!args.reason.trim()) throw new DomainError('VALIDATION_ERROR', 'Le motif est obligatoire.')
+  if (!args.delta) throw new DomainError('VALIDATION_ERROR', 'L’ajustement ne peut pas être nul.')
+  const lot = s.lots.find((l) => l.id === args.lotId)
+  if (!lot) throw new DomainError('NOT_FOUND', 'Lot introuvable.')
+  const bal = s.balances.find((b) => b.lotId === args.lotId && b.locationId === args.locationId)
+  if ((bal?.quantityBase ?? 0) + args.delta < 0) throw new DomainError('STOCK_INSUFFICIENT', 'L’ajustement rendrait le stock négatif.')
+  move(s, ctx, { productId: lot.productId, lotId: lot.id, locationId: args.locationId, type: 'adjustment', quantityDeltaBase: args.delta, reason: args.reason, sourceType: 'adjustment', sourceId: lot.id })
+  audit(s, ctx, 'stock.adjust', 'lot', lot.id, args)
+}
+
+/** F-026 : archive les lots périmés (sortie du stock, historique conservé). */
+export function archiveExpiredLots(s: AppState, ctx: Ctx): number {
+  authorize(s, ctx, 'stock.adjust')
+  const today = todayISO(new Date(ctx.now))
+  let n = 0
+  for (const lot of s.lots.filter((l) => l.status === 'active' && isExpired(l, today))) {
+    for (const b of s.balances.filter((x) => x.lotId === lot.id && x.quantityBase > 0)) {
+      move(s, ctx, { productId: lot.productId, lotId: lot.id, locationId: b.locationId, type: 'expiry_archive', quantityDeltaBase: -b.quantityBase, reason: 'Lot périmé archivé', sourceType: 'lot', sourceId: lot.id })
+    }
+    lot.status = 'archived'
+    n++
+  }
+  if (n) audit(s, ctx, 'lots.archive_expired', 'lot', '*', { count: n })
+  return n
+}
+
+// ---------- Achats ----------
+export interface InvoiceDraft {
+  supplierId: string; invoiceNumber: string; invoiceDate: string; locationId: string; declaredTotal: number
+  lines: Omit<InvoiceLine, 'id'>[]; fromOcr?: boolean
+}
+
+export function saveInvoiceDraft(s: AppState, ctx: Ctx, d: InvoiceDraft, id?: string): Invoice {
+  authorize(s, ctx, 'invoice.create')
+  const total = d.lines.reduce((a, l) => a + l.quantityBase * l.purchasePriceBase, 0)
+  if (id) {
+    const inv = s.invoices.find((x) => x.id === id)
+    if (!inv || inv.status !== 'draft') throw new DomainError('VALIDATION_ERROR', 'Facture déjà validée : modification impossible.')
+    Object.assign(inv, { ...d, lines: d.lines.map((l) => ({ ...l, id: uid('il_') })), total })
+    return inv
+  }
+  const inv: Invoice = {
+    id: uid('inv_'), ...d, lines: d.lines.map((l) => ({ ...l, id: uid('il_') })), total, status: 'draft',
+    payments: [], createdBy: ctx.actor.id, createdAt: ctx.now,
+  }
+  s.invoices.unshift(inv)
+  audit(s, ctx, 'invoice.draft', 'invoice', inv.id, { number: d.invoiceNumber })
+  return inv
+}
+
+/** F-013 / F-014 : validation atomique (lots + mouvements d'entrée + historique prix). */
+export function validateInvoice(s: AppState, ctx: Ctx, id: string): Invoice {
+  authorize(s, ctx, 'invoice.validate')
+  const inv = s.invoices.find((x) => x.id === id)
+  if (!inv) throw new DomainError('NOT_FOUND', 'Facture introuvable.')
+  if (inv.status !== 'draft') throw new DomainError('VALIDATION_ERROR', 'Facture déjà validée.')
+  if (!inv.invoiceNumber.trim() || !inv.supplierId) throw new DomainError('VALIDATION_ERROR', 'Numéro et fournisseur obligatoires.')
+  if (inv.lines.length === 0) throw new DomainError('VALIDATION_ERROR', 'La facture ne contient aucune ligne.')
+  for (const l of inv.lines) {
+    if (!l.productId) throw new DomainError('VALIDATION_ERROR', `Ligne « ${l.rawName ?? '?'} » : produit non associé.`)
+    if (!(l.quantityBase > 0) || !(l.purchasePriceBase >= 0)) throw new DomainError('VALIDATION_ERROR', 'Quantités et coûts doivent être positifs.')
+    if (!l.expiryDate) throw new DomainError('VALIDATION_ERROR', 'Chaque ligne doit avoir une date de péremption.')
+  }
+  const dup = s.invoices.find((x) => x.id !== id && x.status === 'validated' && x.supplierId === inv.supplierId && x.invoiceNumber.trim() === inv.invoiceNumber.trim())
+  if (dup) throw new DomainError('DUPLICATE_SUSPECTED', 'Une facture validée porte déjà ce numéro pour ce fournisseur.')
+  inv.total = inv.lines.reduce((a, l) => a + l.quantityBase * l.purchasePriceBase, 0)
+  if (inv.declaredTotal > 0 && Math.abs(inv.declaredTotal - inv.total) > 1)
+    throw new DomainError('INVOICE_TOTAL_MISMATCH', `Le total déclaré (${inv.declaredTotal}) ne correspond pas à la somme des lignes (${Math.round(inv.total)}).`)
+  for (const l of inv.lines) {
+    const lot = { id: uid('lot_'), productId: l.productId, invoiceId: inv.id, batchNumber: l.batchNumber, expiryDate: l.expiryDate, purchasePriceBase: l.purchasePriceBase, status: 'active' as const, createdAt: ctx.now }
+    s.lots.push(lot)
+    move(s, ctx, { productId: l.productId, lotId: lot.id, locationId: inv.locationId, type: 'purchase_in', quantityDeltaBase: l.quantityBase, sourceType: 'invoice', sourceId: inv.id })
+    const last = s.priceHistory.find((h) => h.productId === l.productId && h.priceType === 'purchase')
+    if (!last || last.newValue !== l.purchasePriceBase)
+      s.priceHistory.unshift({ id: uid('ph_'), productId: l.productId, priceType: 'purchase', oldValue: last?.newValue ?? null, newValue: l.purchasePriceBase, sourceId: inv.id, changedBy: ctx.actor.id, changedAt: ctx.now })
+  }
+  inv.status = 'validated'
+  inv.validatedBy = ctx.actor.id
+  inv.validatedAt = ctx.now
+  audit(s, ctx, 'invoice.validate', 'invoice', inv.id, { total: inv.total, lines: inv.lines.length, fromOcr: !!inv.fromOcr })
+  return inv
+}
+
+export const invoicePaid = (inv: Invoice) => inv.payments.reduce((a, p) => a + p.amount, 0)
+export const invoiceBalance = (inv: Invoice) => Math.max(0, Math.round(inv.total - invoicePaid(inv)))
+export const invoicePayStatus = (inv: Invoice) => (invoicePaid(inv) <= 0 ? 'unpaid' : invoiceBalance(inv) <= 0 ? 'paid' : 'partial') as 'unpaid' | 'partial' | 'paid'
+
+/** RG-008 : un paiement ne peut dépasser le solde dû. */
+export function registerPayment(s: AppState, ctx: Ctx, invoiceId: string, amount: number, method: string) {
+  authorize(s, ctx, 'invoice.validate')
+  const inv = s.invoices.find((x) => x.id === invoiceId)
+  if (!inv || inv.status !== 'validated') throw new DomainError('VALIDATION_ERROR', 'Seule une facture validée peut être réglée.')
+  if (!(amount > 0)) throw new DomainError('VALIDATION_ERROR', 'Montant invalide.')
+  if (amount > invoiceBalance(inv)) throw new DomainError('PAYMENT_EXCEEDS_BALANCE', 'Le paiement dépasse le solde dû.')
+  inv.payments.push({ id: uid('pay_'), amount, paidAt: ctx.now, method, createdBy: ctx.actor.id })
+  audit(s, ctx, 'supplier_payment.create', 'invoice', inv.id, { amount, method })
+}
+
+export function supplierReturn(s: AppState, ctx: Ctx, args: { lotId: string; locationId: string; quantityBase: number; reason: string }) {
+  authorize(s, ctx, 'stock.adjust')
+  if (!args.reason.trim()) throw new DomainError('VALIDATION_ERROR', 'Le motif est obligatoire.')
+  const lot = s.lots.find((l) => l.id === args.lotId)
+  const bal = s.balances.find((b) => b.lotId === args.lotId && b.locationId === args.locationId)
+  if (!lot || !bal || bal.quantityBase < args.quantityBase || !(args.quantityBase > 0)) throw new DomainError('STOCK_INSUFFICIENT', 'Quantité insuffisante.')
+  move(s, ctx, { productId: lot.productId, lotId: lot.id, locationId: args.locationId, type: 'supplier_return', quantityDeltaBase: -args.quantityBase, reason: args.reason, sourceType: 'supplier_return', sourceId: lot.invoiceId ?? lot.id })
+  audit(s, ctx, 'supplier_return.create', 'lot', lot.id, args)
+}
+
+// ---------- Dépenses & caisse ----------
+export function addExpense(s: AppState, ctx: Ctx, e: { category: string; amount: number; date: string; note: string }) {
+  authorize(s, ctx, 'expense.create')
+  if (!(e.amount > 0)) throw new DomainError('VALIDATION_ERROR', 'Le montant doit être positif.')
+  if (!e.note.trim()) throw new DomainError('VALIDATION_ERROR', 'Le motif est obligatoire.')
+  const id = uid('exp_')
+  s.expenses.unshift({ id, ...e, createdBy: ctx.actor.id, createdAt: ctx.now, status: 'active' })
+  audit(s, ctx, 'expense.create', 'expense', id, { amount: e.amount, category: e.category })
+}
+
+export function cancelExpense(s: AppState, ctx: Ctx, id: string) {
+  authorize(s, ctx, 'cash.close')
+  const e = s.expenses.find((x) => x.id === id)
+  if (!e || e.status !== 'active') throw new DomainError('NOT_FOUND', 'Dépense introuvable.')
+  if (s.cashClosures.some((c) => c.date === e.date)) throw new DomainError('VALIDATION_ERROR', 'La caisse de ce jour est clôturée.')
+  e.status = 'cancelled'
+  audit(s, ctx, 'expense.cancel', 'expense', id, { amount: e.amount })
+}
+
+export function cashSummary(s: AppState, date: string) {
+  const sales = s.sales.filter((x) => x.createdAt.slice(0, 10) === date).reduce((a, x) => a + x.total, 0)
+  const returns = s.customerReturns.filter((r) => r.createdAt.slice(0, 10) === date).reduce((a, r) => a + r.amount, 0)
+  const expenses = s.expenses.filter((e) => e.status === 'active' && e.date === date).reduce((a, e) => a + e.amount, 0)
+  const supplierPayments = s.invoices.flatMap((i) => i.payments).filter((p) => p.paidAt.slice(0, 10) === date && p.method === 'Espèces').reduce((a, p) => a + p.amount, 0)
+  return { sales: sales - returns, expenses, supplierPayments, theoretical: sales - returns - expenses - supplierPayments }
+}
+
+export function closeCash(s: AppState, ctx: Ctx, date: string, physical: number, note: string) {
+  authorize(s, ctx, 'cash.close')
+  if (s.cashClosures.some((c) => c.date === date)) throw new DomainError('VALIDATION_ERROR', 'Cette journée est déjà clôturée.')
+  if (!(physical >= 0)) throw new DomainError('VALIDATION_ERROR', 'Solde physique invalide.')
+  const sum = cashSummary(s, date)
+  const difference = physical - sum.theoretical
+  if (difference !== 0 && !note.trim()) throw new DomainError('VALIDATION_ERROR', 'Expliquez l’écart de caisse.')
+  const id = uid('cc_')
+  s.cashClosures.unshift({ id, date, ...sum, physical, difference, note, closedBy: ctx.actor.id, closedAt: ctx.now })
+  audit(s, ctx, 'cash.close', 'cash_closure', id, { date, theoretical: sum.theoretical, physical, difference })
+  if (difference !== 0) notify(s, ctx, { key: `cash:${date}`, type: 'anomaly', severity: 'warning', entityType: 'cash', entityId: id, title: 'Écart de caisse', body: `${date} : écart de ${difference} FC` })
+}
+
+// ---------- Inventaire ----------
+export function startInventory(s: AppState, ctx: Ctx, args: { name: string; scope: InventorySession['scope']; locationId?: string; categoryId?: string; blind: boolean }): InventorySession {
+  authorize(s, ctx, 'inventory.count')
+  const products = new Map(s.products.map((p) => [p.id, p]))
+  const items = s.balances
+    .filter((b) => {
+      const lot = s.lots.find((l) => l.id === b.lotId)
+      if (!lot || lot.status !== 'active') return false
+      if (args.scope === 'location' && b.locationId !== args.locationId) return false
+      if (args.scope === 'category' && products.get(b.productId)?.categoryId !== args.categoryId) return false
+      return b.quantityBase > 0
+    })
+    .map((b) => ({ productId: b.productId, lotId: b.lotId, locationId: b.locationId, theoreticalQty: b.quantityBase, countedQty: null }))
+  if (!items.length) throw new DomainError('VALIDATION_ERROR', 'Aucun stock dans ce périmètre.')
+  const inv: InventorySession = { id: uid('ivt_'), ...args, status: 'open', items, startedAt: ctx.now, startedBy: ctx.actor.id }
+  s.inventories.unshift(inv)
+  audit(s, ctx, 'inventory.start', 'inventory', inv.id, { scope: args.scope, items: items.length })
+  return inv
+}
+
+export function countInventory(s: AppState, ctx: Ctx, invId: string, idx: number, counted: number | null, justification?: string) {
+  authorize(s, ctx, 'inventory.count')
+  const inv = s.inventories.find((x) => x.id === invId)
+  if (!inv) throw new DomainError('NOT_FOUND', 'Inventaire introuvable.')
+  if (inv.status === 'closed') throw new DomainError('INVENTORY_CLOSED', 'Inventaire clôturé : modification impossible.')
+  if (counted !== null && (!(counted >= 0) || !Number.isInteger(counted))) throw new DomainError('VALIDATION_ERROR', 'Quantité comptée invalide.')
+  inv.items[idx].countedQty = counted
+  if (justification !== undefined) inv.items[idx].justification = justification
+}
+
+export function closeInventory(s: AppState, ctx: Ctx, invId: string) {
+  authorize(s, ctx, 'inventory.close')
+  const inv = s.inventories.find((x) => x.id === invId)
+  if (!inv) throw new DomainError('NOT_FOUND', 'Inventaire introuvable.')
+  if (inv.status === 'closed') throw new DomainError('INVENTORY_CLOSED', 'Inventaire déjà clôturé.')
+  if (inv.items.some((i) => i.countedQty === null)) throw new DomainError('VALIDATION_ERROR', 'Toutes les lignes doivent être comptées.')
+  const gaps = inv.items.filter((i) => i.countedQty! !== i.theoreticalQty)
+  if (gaps.some((g) => !g.justification?.trim())) throw new DomainError('VALIDATION_ERROR', 'Chaque écart doit être justifié avant clôture.')
+  for (const g of gaps) {
+    const current = s.balances.find((b) => b.lotId === g.lotId && b.locationId === g.locationId)?.quantityBase ?? 0
+    const delta = g.countedQty! - current
+    if (delta !== 0) move(s, ctx, { productId: g.productId, lotId: g.lotId, locationId: g.locationId, type: 'inventory_adjustment', quantityDeltaBase: delta, reason: g.justification, sourceType: 'inventory', sourceId: inv.id })
+    const p = s.products.find((x) => x.id === g.productId)
+    if (p?.controlled) notify(s, ctx, { key: `ctrl-inv:${inv.id}:${g.lotId}`, type: 'anomaly', severity: 'danger', entityType: 'product', entityId: p.id, title: 'Écart sur produit contrôlé', body: `${p.name} : écart de ${g.countedQty! - g.theoreticalQty} unités.` })
+  }
+  inv.status = 'closed'
+  inv.closedAt = ctx.now
+  inv.closedBy = ctx.actor.id
+  audit(s, ctx, 'inventory.close', 'inventory', inv.id, { gaps: gaps.length })
+}
+
+// ---------- Notifications ----------
+function notify(s: AppState, ctx: Ctx, n: Omit<AppState['notifications'][number], 'id' | 'status' | 'createdAt'>) {
+  if (s.notifications.some((x) => x.key === n.key && x.status !== 'processed')) return
+  s.notifications.unshift({ ...n, id: uid('n_'), status: 'unread', createdAt: ctx.now })
+}
+
+/** F-072 : recalcul des alertes ruptures / seuils / péremptions / dettes. */
+export function refreshAlerts(s: AppState, ctx: Ctx) {
+  const today = todayISO(new Date(ctx.now))
+  const active = new Set<string>()
+  const push = (n: Parameters<typeof notify>[2]) => { active.add(n.key); notify(s, ctx, n) }
+  for (const p of s.products.filter((x) => x.active)) {
+    const q = sellableQty(p.id, s.balances, s.lots, undefined, today)
+    if (q <= 0) push({ key: `oos:${p.id}`, type: 'out_of_stock', severity: 'danger', entityType: 'product', entityId: p.id, title: 'Rupture de stock', body: `${p.name} ${p.dosage} n'est plus disponible à la vente.` })
+    else if (q <= p.threshold) push({ key: `low:${p.id}`, type: 'low_stock', severity: 'warning', entityType: 'product', entityId: p.id, title: 'Stock sous le seuil', body: `${p.name} ${p.dosage} : ${q} unités restantes (seuil ${p.threshold}).` })
+  }
+  for (const lot of s.lots.filter((l) => l.status === 'active')) {
+    const qty = s.balances.filter((b) => b.lotId === lot.id).reduce((a, b) => a + b.quantityBase, 0)
+    if (qty <= 0) continue
+    const p = s.products.find((x) => x.id === lot.productId)
+    const days = Math.round((Date.parse(lot.expiryDate) - Date.parse(today)) / 86400000)
+    if (days < 0) push({ key: `expired:${lot.id}`, type: 'expired', severity: 'danger', entityType: 'lot', entityId: lot.id, title: 'Lot périmé en stock', body: `${p?.name} — lot ${lot.batchNumber ?? '—'} (${qty} u.) à archiver.` })
+    else if (days <= s.settings.expiryAlertDays) push({ key: `exp:${lot.id}`, type: 'expiry', severity: 'warning', entityType: 'lot', entityId: lot.id, title: 'Péremption proche', body: `${p?.name} — lot ${lot.batchNumber ?? '—'} expire le ${lot.expiryDate} (${qty} u.).` })
+  }
+  for (const inv of s.invoices.filter((i) => i.status === 'validated' && invoiceBalance(i) > 0)) {
+    const age = Math.round((Date.parse(today) - Date.parse(inv.invoiceDate)) / 86400000)
+    if (age > 30) push({ key: `debt:${inv.id}`, type: 'debt', severity: 'warning', entityType: 'invoice', entityId: inv.id, title: 'Dette fournisseur ancienne', body: `Facture ${inv.invoiceNumber} : ${invoiceBalance(inv)} FC dus depuis ${age} jours.` })
+  }
+  // Les alertes devenues sans objet sont marquées traitées automatiquement
+  for (const n of s.notifications) {
+    if (['out_of_stock', 'low_stock', 'expiry', 'expired', 'debt'].includes(n.type) && n.status !== 'processed' && !active.has(n.key)) n.status = 'processed'
+  }
+}
+
+// ---------- Présence ----------
+export function toggleAttendance(s: AppState, ctx: Ctx) {
+  const dateKey = ctx.now.slice(0, 10)
+  const open = s.attendance.find((a) => a.userId === ctx.actor.id && !a.checkOutAt)
+  if (open) { open.checkOutAt = ctx.now; audit(s, ctx, 'attendance.check_out', 'attendance', open.id) }
+  else {
+    const id = uid('att_')
+    s.attendance.unshift({ id, userId: ctx.actor.id, checkInAt: ctx.now, dateKey })
+    audit(s, ctx, 'attendance.check_in', 'attendance', id)
+  }
+}
+
+// ---------- Utilisateurs & paramètres ----------
+export function saveUser(s: AppState, ctx: Ctx, u: { displayName: string; email: string; role: Role }, id?: string) {
+  authorize(s, ctx, 'users.manage')
+  if (!u.displayName.trim() || !/^\S+@\S+\.\S+$/.test(u.email)) throw new DomainError('VALIDATION_ERROR', 'Nom et e-mail valides requis.')
+  if (id) {
+    const x = s.users.find((y) => y.id === id)!
+    Object.assign(x, u)
+    audit(s, ctx, 'user.update', 'user', id, { role: u.role })
+  } else {
+    if (s.users.some((y) => normalize(y.email) === normalize(u.email))) throw new DomainError('DUPLICATE_SUSPECTED', 'Cet e-mail existe déjà.')
+    const nu: User = { id: uid('u_'), ...u, active: true, authProvider: 'password', createdAt: ctx.now }
+    s.users.push(nu)
+    audit(s, ctx, 'user.create', 'user', nu.id, { role: u.role })
+  }
+}
+
+export function toggleUser(s: AppState, ctx: Ctx, id: string) {
+  authorize(s, ctx, 'users.manage')
+  if (id === ctx.actor.id) throw new DomainError('VALIDATION_ERROR', 'Vous ne pouvez pas désactiver votre propre compte.')
+  const u = s.users.find((x) => x.id === id)!
+  u.active = !u.active
+  audit(s, ctx, u.active ? 'user.activate' : 'user.deactivate', 'user', id)
+}
+
+export function updateSettings(s: AppState, ctx: Ctx, patch: Partial<AppState['settings']>) {
+  authorize(s, ctx, 'settings.edit')
+  if (patch.expiryAlertDays !== undefined && !(patch.expiryAlertDays > 0)) throw new DomainError('VALIDATION_ERROR', 'Le seuil de péremption doit être positif.')
+  Object.assign(s.settings, patch)
+  audit(s, ctx, 'settings.update', 'app_settings', '*', patch)
+}
+
+export function syncPending(s: AppState, ctx: Ctx): number {
+  const n = s.syncQueue.length
+  for (const op of s.syncQueue) audit(s, ctx, 'sync.confirmed', op.kind, op.entityId, { operationId: op.operationId })
+  for (const sale of s.sales) if (sale.offline && s.syncQueue.some((o) => o.entityId === sale.id)) sale.offline = false
+  s.syncQueue = []
+  return n
+}
+
+export type MovementLabel = Record<MovementType, string>
+export const MOVEMENT_LABEL: MovementLabel = {
+  purchase_in: 'Entrée achat', sale_out: 'Vente', sale_reversal: 'Annulation vente', customer_return: 'Retour client',
+  supplier_return: 'Retour fournisseur', transfer_out: 'Transfert sortant', transfer_in: 'Transfert entrant',
+  adjustment: 'Ajustement', inventory_adjustment: 'Ajustement inventaire', expiry_archive: 'Archivage périmé',
+}

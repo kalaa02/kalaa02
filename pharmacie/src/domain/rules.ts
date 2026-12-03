@@ -1,0 +1,144 @@
+// Règles métier pures (sans effet de bord) : conversions, FEFO, péremption, réappro.
+import type { Lot, Product, StockBalance, UnitType, SaleAllocation } from './types'
+
+export const UNIT_LABEL: Record<UnitType, string> = { box: 'Boîte', blister: 'Plaquette', unit: 'Unité' }
+export const UNIT_LABEL_PLURAL: Record<UnitType, string> = { box: 'boîtes', blister: 'plaquettes', unit: 'unités' }
+
+export type ErrorCode =
+  | 'STOCK_INSUFFICIENT' | 'PERMISSION_DENIED' | 'VALIDATION_ERROR' | 'EXPIRED_LOT'
+  | 'INVOICE_TOTAL_MISMATCH' | 'PAYMENT_EXCEEDS_BALANCE' | 'INVENTORY_CLOSED'
+  | 'ALREADY_PROCESSED' | 'DUPLICATE_SUSPECTED' | 'NOT_FOUND'
+
+export class DomainError extends Error {
+  code: ErrorCode
+  correlationId: string
+  constructor(code: ErrorCode, message: string) {
+    super(message)
+    this.code = code
+    this.correlationId = Math.random().toString(36).slice(2, 8).toUpperCase()
+  }
+}
+
+/** RG-003 / RG-004 : conversion vers l'unité canonique. */
+export function toBase(product: Product, unit: UnitType, qty: number): number {
+  const u = product.units.find((x) => x.unitType === unit)
+  if (!u) throw new DomainError('VALIDATION_ERROR', `Unité « ${UNIT_LABEL[unit]} » non disponible pour ce produit.`)
+  if (!(u.factorToBaseUnit > 0)) throw new DomainError('VALIDATION_ERROR', 'Facteur de conversion invalide.')
+  if (!(qty > 0) || !Number.isFinite(qty)) throw new DomainError('VALIDATION_ERROR', 'La quantité doit être positive.')
+  return Math.round(qty * u.factorToBaseUnit)
+}
+
+export function factorOf(product: Product, unit: UnitType): number {
+  return product.units.find((x) => x.unitType === unit)?.factorToBaseUnit ?? 1
+}
+
+export function unitPrice(product: Product, unit: UnitType): number {
+  return Math.round(product.salePriceBase * factorOf(product, unit))
+}
+
+/** Décompose une quantité canonique en boîtes / plaquettes / unités pour l'affichage. */
+export function describeQty(product: Product, base: number): string {
+  if (base === 0) return '0'
+  const sign = base < 0 ? '-' : ''
+  let rest = Math.abs(base)
+  const parts: string[] = []
+  const ordered = [...product.units].sort((a, b) => b.factorToBaseUnit - a.factorToBaseUnit)
+  for (const u of ordered) {
+    const n = Math.floor(rest / u.factorToBaseUnit)
+    if (n > 0) {
+      parts.push(`${n} ${n > 1 ? UNIT_LABEL_PLURAL[u.unitType] : UNIT_LABEL[u.unitType].toLowerCase()}`)
+      rest -= n * u.factorToBaseUnit
+    }
+  }
+  return sign + parts.join(' + ')
+}
+
+export function todayISO(now = new Date()): string {
+  const d = new Date(now.getTime() - now.getTimezoneOffset() * 60000)
+  return d.toISOString().slice(0, 10)
+}
+
+/** RG-001 : un lot dont la date est dépassée est non vendable. */
+export function isExpired(lot: Pick<Lot, 'expiryDate'>, today = todayISO()): boolean {
+  return lot.expiryDate < today
+}
+
+export function daysUntil(dateISO: string, today = todayISO()): number {
+  return Math.round((Date.parse(dateISO) - Date.parse(today)) / 86400000)
+}
+
+/**
+ * RG-002 : FEFO — prélever d'abord dans le lot vendable à l'échéance la plus proche.
+ * Retourne les allocations et la quantité non couverte.
+ */
+export function allocateFEFO(
+  productId: string,
+  quantityBase: number,
+  locationId: string,
+  balances: StockBalance[],
+  lots: Lot[],
+  today = todayISO(),
+): { allocations: SaleAllocation[]; missing: number } {
+  const lotById = new Map(lots.map((l) => [l.id, l]))
+  const candidates = balances
+    .filter((b) => b.productId === productId && b.locationId === locationId && b.quantityBase > 0)
+    .map((b) => ({ b, lot: lotById.get(b.lotId)! }))
+    .filter(({ lot }) => lot && lot.status === 'active' && !isExpired(lot, today))
+    .sort((a, z) => a.lot.expiryDate.localeCompare(z.lot.expiryDate))
+
+  let remaining = quantityBase
+  const allocations: SaleAllocation[] = []
+  for (const { b, lot } of candidates) {
+    if (remaining <= 0) break
+    const take = Math.min(remaining, b.quantityBase)
+    allocations.push({ lotId: lot.id, locationId, quantityBase: take, purchasePriceSnapshot: lot.purchasePriceBase })
+    remaining -= take
+  }
+  return { allocations, missing: Math.max(0, remaining) }
+}
+
+/** Stock vendable (hors lots périmés/archivés). */
+export function sellableQty(productId: string, balances: StockBalance[], lots: Lot[], locationId?: string, today = todayISO()): number {
+  const lotById = new Map(lots.map((l) => [l.id, l]))
+  return balances
+    .filter((b) => b.productId === productId && (!locationId || b.locationId === locationId))
+    .filter((b) => {
+      const l = lotById.get(b.lotId)
+      return l && l.status === 'active' && !isExpired(l, today)
+    })
+    .reduce((s, b) => s + b.quantityBase, 0)
+}
+
+/** F-061 / F-062 : suggestion de réapprovisionnement (seuil + consommation moyenne). */
+export function restockSuggestion(opts: {
+  stock: number
+  threshold: number
+  soldLastPeriod: number
+  periodDays: number
+  coverDays: number
+}): { dailyAvg: number; daysLeft: number | null; suggested: number } {
+  const dailyAvg = opts.periodDays > 0 ? opts.soldLastPeriod / opts.periodDays : 0
+  const daysLeft = dailyAvg > 0 ? Math.floor(opts.stock / dailyAvg) : null
+  const target = Math.max(opts.threshold * 2, Math.ceil(dailyAvg * opts.coverDays) + opts.threshold)
+  const suggested = opts.stock <= opts.threshold || (daysLeft !== null && daysLeft < opts.coverDays / 2)
+    ? Math.max(0, target - opts.stock)
+    : 0
+  return { dailyAvg, daysLeft, suggested }
+}
+
+export function normalize(s: string): string {
+  return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim()
+}
+
+/** Détection simple de doublons (F-004). */
+export function similarity(a: string, b: string): number {
+  const x = normalize(a).replace(/\s+/g, ' ')
+  const y = normalize(b).replace(/\s+/g, ' ')
+  if (!x || !y) return 0
+  if (x === y) return 1
+  const grams = (s: string) => { const g = new Set<string>(); for (let i = 0; i < s.length - 1; i++) g.add(s.slice(i, i + 2)); return g }
+  const gx = grams(x), gy = grams(y)
+  let inter = 0
+  gx.forEach((g) => { if (gy.has(g)) inter++ })
+  return (2 * inter) / (gx.size + gy.size || 1)
+}
