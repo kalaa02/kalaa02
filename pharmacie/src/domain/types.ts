@@ -145,6 +145,9 @@ export interface InvoiceLine {
   batchNumber?: string
   rawName?: string
   confidence?: number
+  /** Signalement à vérifier (ligne barrée, gratuite, illisible…) */
+  flag?: string
+  note?: string
 }
 
 export interface SupplierPayment { id: string; amount: number; paidAt: string; method: string; createdBy: string }
@@ -165,6 +168,12 @@ export interface Invoice {
   validatedBy?: string
   validatedAt?: string
   fromOcr?: boolean
+  /** Remise globale en CDF (ex. 5 % Prince Pharma) */
+  discount?: number
+  /** Montant déjà réglé à la réception, enregistré comme paiement à la validation */
+  paidOnReceipt?: number
+  notes?: string[]
+  importedFrom?: string
 }
 
 export interface Expense {

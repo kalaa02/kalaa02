@@ -200,3 +200,20 @@ export function createSeedState(): AppState {
   S.refreshAlerts(s, ctxAt(now))
   return s
 }
+
+/** Démarrage réel : aucune donnée fictive, seulement les réglages de base. */
+export function createEmptyState(args: { pharmacyName: string; managerName: string; email: string }): AppState {
+  const now = new Date().toISOString()
+  const demo = createSeedState()
+  const manager: User = { id: 'u_' + Date.now().toString(36), displayName: args.managerName, email: args.email, role: 'manager', active: true, authProvider: 'password', createdAt: now }
+  return {
+    ...demo,
+    users: [manager], currentUserId: manager.id,
+    categories: [...demo.categories, { id: 'cat_a_classer', name: 'À classer', color: '#64748B' }],
+    products: [], suppliers: [], lots: [], balances: [], movements: [], sales: [], customerReturns: [], invoices: [], expenses: [],
+    cashClosures: [], inventories: [], notifications: [], attendance: [], priceHistory: [], syncQueue: [], processedOps: [],
+    auditLogs: [{ id: 'aud_' + Date.now(), actorId: manager.id, action: 'system.start_real_data', entityType: 'settings', entityId: '*', metadata: { pharmacyName: args.pharmacyName }, createdAt: now }],
+    settings: { ...demo.settings, pharmacyName: args.pharmacyName, address: 'Lubumbashi, RDC', phone: '' },
+    counters: { sale: 0, invoice: 0 },
+  }
+}

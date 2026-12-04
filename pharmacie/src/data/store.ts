@@ -2,7 +2,7 @@
 import { useRef, useSyncExternalStore } from 'react'
 import type { AppState, User } from '../domain/types'
 import { DomainError } from '../domain/rules'
-import { createSeedState, STATE_VERSION } from './seed'
+import { createEmptyState, createSeedState, STATE_VERSION } from './seed'
 import { refreshAlerts, syncPending, type Ctx } from './services'
 
 const KEY = 'pharmaflow.state'
@@ -108,6 +108,12 @@ export function resetDemo() {
   const keepUser = state.currentUserId
   state = createSeedState()
   state.currentUserId = keepUser
+  persist()
+  emit()
+}
+
+export function startRealData(args: { pharmacyName: string; managerName: string; email: string }) {
+  state = createEmptyState(args)
   persist()
   emit()
 }

@@ -136,7 +136,7 @@ export function Pos() {
                     <p className="text-xs text-slate-500">{p.dosage} · {p.form}</p>
                     <div className="mt-3 flex items-end justify-between gap-1">
                       <div>
-                        <p className="text-sm font-bold text-primary tabular">{money(unitPrice(p, def))}</p>
+                        <p className="text-sm font-bold text-primary tabular">{p.salePriceBase > 0 ? money(unitPrice(p, def)) : <span className="text-warning text-xs">Prix à définir</span>}</p>
                         <p className="text-[11px] text-slate-400">/ {UNIT_LABEL[def].toLowerCase()}</p>
                       </div>
                       <Badge tone={st <= 0 ? (elsewhere > 0 ? 'warning' : 'danger') : st <= p.threshold ? 'warning' : 'success'}>{st <= 0 ? (elsewhere > 0 ? 'Autre empl.' : 'Rupture') : `${st}`}</Badge>

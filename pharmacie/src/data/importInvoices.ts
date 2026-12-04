@@ -1,0 +1,115 @@
+// Import de factures fournisseurs transcrites (fichier JSON « pharmaflow-invoices/1 »).
+// Les factures arrivent en BROUILLON : rien n'entre en stock avant validation humaine (RG-014).
+import type { AppState, Product } from '../domain/types'
+import { DomainError, normalize } from '../domain/rules'
+import { uid } from '../domain/format'
+import { audit, saveInvoiceDraft, type Ctx } from './services'
+
+export interface ImportLine { name: string; qty: number; unitPrice: number; total?: number; flag?: string; note?: string }
+export interface ImportInvoice {
+  supplier: string; number: string; date: string; client?: string; page?: string
+  lines: ImportLine[]; declaredSubtotal?: number | null; declaredTotal?: number | null
+  discountPct?: number; discountAmount?: number; paid?: number | null; incomplete?: boolean; notes?: string[]
+}
+export interface ImportFile { format: string; source?: string; invoices: ImportInvoice[] }
+
+export function parseImportFile(text: string): ImportFile {
+  let data: unknown
+  try { data = JSON.parse(text) } catch { throw new DomainError('VALIDATION_ERROR', "Le fichier n'est pas un JSON valide.") }
+  const f = data as ImportFile
+  if (!f || f.format !== 'pharmaflow-invoices/1' || !Array.isArray(f.invoices))
+    throw new DomainError('VALIDATION_ERROR', "Format non reconnu (attendu : fichier d'import de factures PharmaFlow).")
+  for (const i of f.invoices) {
+    if (!i.supplier || !i.number || !/^\d{4}-\d{2}-\d{2}$/.test(i.date) || !Array.isArray(i.lines))
+      throw new DomainError('VALIDATION_ERROR', `Facture incomplète dans le fichier : ${i.number ?? '?'}.`)
+  }
+  return f
+}
+
+const FORMS: [RegExp, string][] = [
+  [/\b(INJ|INJECTION|INJECTABLE|AMP|AMPS|VIAL|IV|WFI|INFUSION)\b/, 'Injectable'],
+  [/\b(SIROP|SYRUP|SP|SUSP|SUSPENSION)\b/, 'Sirop / suspension'],
+  [/\b(GOUTT|GOUTTE|GOUTTES|GTTE|DROPS|COLLYRE|COLLYR)\b/, 'Gouttes'],
+  [/\b(SUPPO)\b/, 'Suppositoire'],
+  [/\b(OV|OVULE)\b/, 'Ovule'],
+  [/\b(CREME|CREAM|POMMADE|PDE|GEL|BAUME)\b/, 'Crème / pommade'],
+  [/\b(CAPS|CAP|GELULE)\b/, 'Gélule'],
+  [/\b(CES|COMPRIMES|TABLET|DRAGE|EFF)\b/, 'Comprimé'],
+  [/\b(SACHET|SACHETS|POUDRE)\b/, 'Sachet / poudre'],
+  [/\b(LIQ|LIQUID|SOLUTION|ML)\b/, 'Solution'],
+]
+export const guessForm = (name: string) => FORMS.find(([re]) => re.test(name.toUpperCase()))?.[1] ?? 'Article'
+
+const keyOf = (name: string) => normalize(name).replace(/[^a-z0-9]+/g, ' ').trim()
+
+export function findProductByName(s: AppState, name: string): Product | undefined {
+  const k = keyOf(name)
+  return s.products.find((p) => keyOf(p.name) === k || p.aliases.some((a) => keyOf(a) === k))
+}
+
+export interface ImportPlan {
+  invoices: { inv: ImportInvoice; duplicate: boolean; supplierExists: boolean; newProducts: number; flagged: number }[]
+  newSuppliers: string[]; newProducts: string[]; flaggedLines: number
+}
+
+export function planImport(s: AppState, f: ImportFile): ImportPlan {
+  const sup = new Set<string>(); const prod = new Set<string>(); let flaggedLines = 0
+  const invoices = f.invoices.map((inv) => {
+    const existing = s.suppliers.find((x) => keyOf(x.name) === keyOf(inv.supplier))
+    if (!existing) sup.add(inv.supplier)
+    const duplicate = !!existing && s.invoices.some((x) => x.supplierId === existing.id && x.invoiceNumber.trim() === inv.number.trim())
+    let newProducts = 0
+    for (const l of inv.lines) if (!findProductByName(s, l.name) && !prod.has(keyOf(l.name))) { prod.add(keyOf(l.name)); newProducts++ }
+    const flagged = inv.lines.filter((l) => l.flag).length
+    if (!duplicate) flaggedLines += flagged
+    return { inv, duplicate, supplierExists: !!existing, newProducts, flagged }
+  })
+  return { invoices, newSuppliers: [...sup], newProducts: [...prod], flaggedLines }
+}
+
+/** Crée fournisseurs, produits (prix de vente à définir) et factures en brouillon. */
+export function importInvoices(s: AppState, ctx: Ctx, f: ImportFile, locationId: string) {
+  if (ctx.actor.role !== 'manager') throw new DomainError('FORBIDDEN', 'Seul le Responsable peut importer des factures.')
+  let created = 0, skipped = 0, products = 0, suppliers = 0
+  let catId = s.categories.find((c) => c.name === 'À classer')?.id
+  for (const inv of f.invoices) {
+    let sup = s.suppliers.find((x) => keyOf(x.name) === keyOf(inv.supplier))
+    if (!sup) {
+      sup = { id: uid('sup_'), name: inv.supplier, phone: '', active: true, createdAt: ctx.now }
+      s.suppliers.push(sup); suppliers++
+      audit(s, ctx, 'supplier.create', 'supplier', sup.id, { name: sup.name, source: 'import' })
+    }
+    if (s.invoices.some((x) => x.supplierId === sup.id && x.invoiceNumber.trim() === inv.number.trim())) { skipped++; continue }
+    const lines = inv.lines.map((l) => {
+      let p = findProductByName(s, l.name)
+      if (!p) {
+        if (!catId) { catId = uid('cat_'); s.categories.push({ id: catId, name: 'À classer', color: '#64748B' }) }
+        const controlled = /contr[ôo]l|barr/i.test(l.flag ?? '')
+        p = {
+          id: uid('p_'), name: l.name, dosage: '', form: guessForm(l.name), categoryId: catId, salePriceBase: 0, threshold: 0,
+          controlled, barcodes: [], aliases: [], units: [{ unitType: 'box', factorToBaseUnit: 1, isDefaultSaleUnit: true }],
+          active: true, createdAt: ctx.now, updatedAt: ctx.now,
+        }
+        s.products.push(p); products++
+        audit(s, ctx, 'product.create', 'product', p.id, { name: p.name, source: 'import', salePrice: 'à définir' }, controlled)
+      }
+      return {
+        productId: p.id, quantityBase: l.qty, purchasePriceBase: l.unitPrice, expiryDate: '', rawName: l.name,
+        flag: l.flag, note: l.note,
+      }
+    })
+    const gross = inv.lines.reduce((a, l) => a + l.qty * l.unitPrice, 0)
+    const net = inv.declaredTotal ?? 0
+    const discount = inv.discountPct && net ? Math.round((gross - net) * 100) / 100 : 0
+    const notes = [...(inv.notes ?? [])]
+    if (inv.incomplete) notes.unshift('Facture incomplète : vérifier la page manquante avant validation.')
+    const d = saveInvoiceDraft(s, ctx, {
+      supplierId: sup.id, invoiceNumber: inv.number, invoiceDate: inv.date, locationId, declaredTotal: net,
+      lines, discount, paidOnReceipt: inv.paid ?? 0, notes,
+    })
+    d.importedFrom = f.source ?? 'import'
+    created++
+  }
+  audit(s, ctx, 'invoice.import', 'invoice', '*', { created, skipped, products, suppliers, source: f.source })
+  return { created, skipped, products, suppliers }
+}

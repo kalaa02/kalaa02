@@ -92,7 +92,7 @@ export function Products() {
                     </div>
                   </td>
                   <td className="px-4 py-3"><span className="inline-flex items-center gap-1.5 text-slate-600"><span className="size-2 rounded-full" style={{ background: c?.color }} />{c?.name}</span></td>
-                  <td className="px-4 py-3 tabular whitespace-nowrap"><span className="font-semibold text-navy">{money(unitPrice(p, def))}</span><span className="text-xs text-slate-400"> /{UNIT_LABEL[def].toLowerCase()}</span></td>
+                  <td className="px-4 py-3 tabular whitespace-nowrap">{p.salePriceBase > 0 ? <><span className="font-semibold text-navy">{money(unitPrice(p, def))}</span><span className="text-xs text-slate-400"> /{UNIT_LABEL[def].toLowerCase()}</span></> : <Badge tone="warning">Prix à définir</Badge>}</td>
                   <td className="px-4 py-3 w-56">
                     <div className="flex justify-between text-xs mb-1"><span className="font-semibold text-navy tabular">{st} u.</span><span className="text-slate-400">{describeQty(p, st)}</span></div>
                     <Progress value={(st / Math.max(1, p.threshold * 3)) * 100} tone={tone} />

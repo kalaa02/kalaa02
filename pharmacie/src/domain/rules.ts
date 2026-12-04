@@ -7,7 +7,7 @@ export const UNIT_LABEL_PLURAL: Record<UnitType, string> = { box: 'boîtes', bli
 export type ErrorCode =
   | 'STOCK_INSUFFICIENT' | 'PERMISSION_DENIED' | 'VALIDATION_ERROR' | 'EXPIRED_LOT'
   | 'INVOICE_TOTAL_MISMATCH' | 'PAYMENT_EXCEEDS_BALANCE' | 'INVENTORY_CLOSED'
-  | 'ALREADY_PROCESSED' | 'DUPLICATE_SUSPECTED' | 'NOT_FOUND'
+  | 'ALREADY_PROCESSED' | 'DUPLICATE_SUSPECTED' | 'NOT_FOUND' | 'FORBIDDEN'
 
 export class DomainError extends Error {
   code: ErrorCode

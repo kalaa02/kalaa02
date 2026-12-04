@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { Database, Download, FileSpreadsheet, Pencil, Plus, Power, RotateCcw, Settings, ShieldCheck, Upload, Users } from 'lucide-react'
+import { Database, Download, FileSpreadsheet, Pencil, Plus, Power, Rocket, RotateCcw, Settings, ShieldCheck, Upload, Users } from 'lucide-react'
 import { Avatar, Badge, Button, Card, CardHeader, Confirm, Field, Input, Modal, PageHeader, Select, Table, Tabs, cx } from '../components/ui'
-import { act, getState, replaceState, resetDemo, toast, useStore } from '../data/store'
+import { act, getState, replaceState, resetDemo, startRealData, toast, useStore } from '../data/store'
 import { saveUser, toggleUser, updateSettings } from '../data/services'
 import { productLabel } from '../data/selectors'
 import { dateTimeFr } from '../domain/format'
@@ -127,6 +127,9 @@ function AuditTab() {
 
 function BackupTab() {
   const [reset, setReset] = useState(false)
+  const [real, setReal] = useState(false)
+  const me = useStore((s) => s.users.find((u) => u.id === s.currentUserId))
+  const [form, setForm] = useState({ pharmacyName: '', managerName: '', email: '', confirm: '' })
   const [restore, setRestore] = useState<File | null>(null)
   const exportJson = () => {
     act((d, c) => { d.auditLogs.unshift({ id: 'aud_' + Date.now(), actorId: c.actor.id, action: 'backup.export', entityType: 'backup', entityId: '*', metadata: {}, createdAt: c.now }) })
@@ -146,6 +149,16 @@ function BackupTab() {
   }
   return (
     <div className="grid md:grid-cols-3 gap-6">
+      <Card className="p-6 md:col-span-3 bg-hero text-white ring-0">
+        <div className="flex flex-wrap items-center gap-4">
+          <span className="grid size-12 place-items-center rounded-2xl bg-white/15"><Rocket className="size-6" /></span>
+          <div className="flex-1 min-w-60">
+            <h3 className="font-semibold">Démarrer avec les vraies données</h3>
+            <p className="text-sm text-white/70 mt-0.5">Efface toutes les données de démonstration de cet appareil et repart d'une pharmacie vide : vous serez le seul Responsable, puis vous ajouterez vos collègues.</p>
+          </div>
+          <Button variant="secondary" onClick={() => { setForm({ pharmacyName: '', managerName: me?.displayName.includes('Démo') ? '' : me?.displayName ?? '', email: me?.email.endsWith('.local') ? '' : me?.email ?? '', confirm: '' }); setReal(true) }}>Démarrer</Button>
+        </div>
+      </Card>
       <Card className="p-6">
         <span className="grid size-12 place-items-center rounded-2xl bg-primary-50 text-primary"><Database className="size-6" /></span>
         <h3 className="mt-4 font-semibold text-navy">Sauvegarde complète</h3>
@@ -174,6 +187,17 @@ function BackupTab() {
           try { replaceState(JSON.parse(await restore!.text())); toast('Sauvegarde restaurée.', 'success') } catch (e) { toast(`Restauration impossible : ${(e as Error).message}`, 'danger') }
           setRestore(null)
         }} />
+      <Modal open={real} onClose={() => setReal(false)} title="Démarrer avec les vraies données" subtitle="Les données de démonstration de cet appareil seront définitivement effacées."
+        footer={<><Button variant="secondary" onClick={() => setReal(false)}>Annuler</Button><Button variant="danger" disabled={!form.pharmacyName.trim() || !form.managerName.trim() || !/^\S+@\S+\.\S+$/.test(form.email) || form.confirm.trim().toUpperCase() !== 'DÉMARRER'}
+          onClick={() => { startRealData({ pharmacyName: form.pharmacyName.trim(), managerName: form.managerName.trim(), email: form.email.trim().toLowerCase() }); setReal(false); toast('Pharmacie prête : données de démonstration effacées.', 'success') }}>Effacer la démo et démarrer</Button></>}>
+        <div className="space-y-4">
+          <Field label="Nom de la pharmacie"><Input value={form.pharmacyName} onChange={(e) => setForm({ ...form, pharmacyName: e.target.value })} placeholder="Ex. Pharmacie …" /></Field>
+          <Field label="Votre nom (Responsable)"><Input value={form.managerName} onChange={(e) => setForm({ ...form, managerName: e.target.value })} /></Field>
+          <Field label="Votre e-mail" hint="Sert d'identifiant de connexion"><Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>
+          <Field label="Tapez DÉMARRER pour confirmer"><Input value={form.confirm} onChange={(e) => setForm({ ...form, confirm: e.target.value })} /></Field>
+          <p className="text-xs text-slate-500">Conseil : téléchargez d'abord une sauvegarde si vous voulez garder la démo.</p>
+        </div>
+      </Modal>
       <Confirm open={reset} onClose={() => setReset(false)} danger title="Réinitialiser les données de démonstration ?" confirmLabel="Réinitialiser"
         text="Toutes les données locales seront remplacées par le jeu de démonstration fictif." onConfirm={() => { resetDemo(); setReset(false); toast('Démo réinitialisée.', 'success') }} />
     </div>
