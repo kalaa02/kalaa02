@@ -58,6 +58,9 @@ export function todayISO(now = new Date()): string {
   return d.toISOString().slice(0, 10)
 }
 
+/** Jour local (heure de Lubumbashi sur l'appareil) d'un horodatage ISO. */
+export const dayOf = (iso: string) => todayISO(new Date(iso))
+
 /** RG-001 : un lot dont la date est dépassée est non vendable. */
 export function isExpired(lot: Pick<Lot, 'expiryDate'>, today = todayISO()): boolean {
   return lot.expiryDate < today

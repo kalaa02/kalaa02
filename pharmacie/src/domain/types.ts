@@ -101,6 +101,10 @@ export interface SaleItem {
   allocations: SaleAllocation[]
   /** quantité vendue hors stock (exception responsable) */
   uncoveredBase?: number
+  /** prix catalogue au moment de la saisie (ventes reprises du cahier, où le montant écrit fait foi) */
+  catalogPrice?: number
+  /** texte lu dans le cahier de caisse */
+  rawText?: string
 }
 
 export type SaleStatus = 'validated' | 'reversed'
@@ -118,6 +122,10 @@ export interface Sale {
   reversalOf?: string
   reversedBy?: string
   exception?: { justification: string; approvedBy: string }
+  /** 'journal' : vente reprise d'un cahier de caisse manuscrit */
+  source?: 'pos' | 'journal'
+  /** total écrit dans le cahier pour cette page */
+  declaredTotal?: number
 }
 
 export interface CustomerReturn {

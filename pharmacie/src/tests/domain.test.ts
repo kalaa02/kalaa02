@@ -55,13 +55,15 @@ describe('services', () => {
   const op = s.users.find((u) => u.role === 'operator')!
   const mgr = s.users.find((u) => u.role === 'manager')!
   const ctx = (actor = op): S.Ctx => ({ actor, now: new Date().toISOString(), online: true })
+  // Le jeu de démo dépend de la date du jour : on prend un produit réellement disponible au comptoir.
+  const inStock = () => s.products.find((p) => S.previewSale(s, [{ productId: p.id, unit: 'unit', qty: 3 }], 'loc_comptoir')[0].missing === 0)!
 
   it('le jeu de démo est cohérent : aucun solde négatif', () => {
     expect(s.balances.every((b) => b.quantityBase >= 0)).toBe(true)
     expect(s.sales.length).toBeGreaterThan(100)
   })
   it('idempotence : un rejeu ne crée pas de doublon', () => {
-    const p = s.products[0]
+    const p = inStock()
     const before = s.sales.length
     S.createSale(s, ctx(), { lines: [{ productId: p.id, unit: 'unit', qty: 1 }], locationId: 'loc_comptoir', operationId: 'op-x' })
     expect(() => S.createSale(s, ctx(), { lines: [{ productId: p.id, unit: 'unit', qty: 1 }], locationId: 'loc_comptoir', operationId: 'op-x' })).toThrow(/déjà/)

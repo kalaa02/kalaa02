@@ -68,7 +68,8 @@ function linesFromTextContent(items: { str: string; transform: number[] }[]) {
   return [...rows.entries()].sort((a, b) => b[0] - a[0]).map(([, r]) => r.sort((a, b) => a.x - b.x).map((x) => x.s).join('   ')).join('\n')
 }
 
-export async function readInvoiceFiles(files: File[], onProgress: OnProgress): Promise<PageText[]> {
+/** `score` mesure ce qu'on a pu exploiter d'un texte (nombre de lignes reconnues) : sert à choisir le meilleur essai. */
+export async function readInvoiceFiles(files: File[], onProgress: OnProgress, score: (text: string) => number = (t) => parsePage(t).length): Promise<PageText[]> {
   const out: PageText[] = []
   let worker: TessWorker | null = null
   let label = ''
@@ -77,12 +78,12 @@ export async function readInvoiceFiles(files: File[], onProgress: OnProgress): P
     const { data } = await worker.recognize(c)
     let best = { text: data.text, confidence: data.confidence / 100 }
     // Page sans ligne exploitable : second essai en « bloc uniforme » (PSM 6), on garde le meilleur.
-    if (parsePage(data.text).length < 2) {
+    if (score(data.text) < 2) {
       label += ' (2e essai)'
       await worker.setParameters({ tessedit_pageseg_mode: '6' as never })
       const r2 = (await worker.recognize(c)).data
       await worker.setParameters({ tessedit_pageseg_mode: '4' as never })
-      if (parsePage(r2.text).length > parsePage(best.text).length) best = { text: r2.text, confidence: r2.confidence / 100 }
+      if (score(r2.text) > score(best.text)) best = { text: r2.text, confidence: r2.confidence / 100 }
     }
     return best
   }
