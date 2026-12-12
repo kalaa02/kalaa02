@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Database, Download, FileSpreadsheet, Pencil, Plus, Power, Rocket, RotateCcw, Settings, ShieldCheck, Upload, Users } from 'lucide-react'
+import { Database, Download, RefreshCw, FileSpreadsheet, Pencil, Plus, Power, Rocket, RotateCcw, Settings, ShieldCheck, Upload, Users } from 'lucide-react'
 import { Avatar, Badge, Button, Card, CardHeader, Confirm, Field, Input, Modal, PageHeader, Select, Table, Tabs, cx } from '../components/ui'
 import { act, getState, replaceState, resetDemo, setPassword, startRealData, toast, useStore } from '../data/store'
 import { MIN_PASSWORD, hashPassword } from '../utils/password'
@@ -68,6 +68,19 @@ function UserModal({ user, onClose }: { user?: User; onClose: () => void }) {
       </div>
     </Modal>
   )
+}
+
+async function checkUpdate() {
+  if (!navigator.onLine) return toast('Pas de connexion Internet.', 'danger')
+  try {
+    const html = await (await fetch('./index.html', { cache: 'no-store' })).text()
+    const current = [...document.scripts].map((x) => x.getAttribute('src')).find((x) => x?.includes('assets/index-'))
+    if (current && html.includes(current.replace(/^\.\//, ''))) return toast('Vous avez déjà la dernière version.', 'success')
+    const reg = await navigator.serviceWorker?.getRegistration()
+    await reg?.update()
+    toast('Nouvelle version trouvée : rechargement…', 'info')
+    setTimeout(() => location.reload(), 800)
+  } catch { toast('Vérification impossible. Réessayez plus tard.', 'danger') }
 }
 
 function SettingsTab() {
@@ -167,6 +180,12 @@ function BackupTab() {
           </div>
           <Button variant="secondary" onClick={() => { setForm({ pharmacyName: '', managerName: me?.displayName.includes('Démo') ? '' : me?.displayName ?? '', email: me?.email.endsWith('.local') ? '' : me?.email ?? '', confirm: '', pwd: '', pwd2: '' }); setReal(true) }}>Démarrer</Button>
         </div>
+      </Card>
+      <Card className="p-6">
+        <span className="grid size-12 place-items-center rounded-2xl bg-sky-50 text-sky-600"><RefreshCw className="size-6" /></span>
+        <h3 className="mt-4 font-semibold text-navy">Mise à jour</h3>
+        <p className="text-sm text-slate-500 mt-1">Version installée : <b>{__APP_VERSION__}</b>. Vos données ne sont pas touchées.</p>
+        <Button className="mt-5 w-full" variant="secondary" icon={RefreshCw} onClick={checkUpdate}>Rechercher une mise à jour</Button>
       </Card>
       <Card className="p-6">
         <span className="grid size-12 place-items-center rounded-2xl bg-primary-50 text-primary"><Database className="size-6" /></span>

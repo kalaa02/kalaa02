@@ -58,6 +58,7 @@ export function Layout() {
         <div className="min-w-0">
           <p className="font-bold tracking-tight leading-tight">PharmaFlow</p>
           <p className="text-[11px] text-white/60 truncate">{pharmacy}</p>
+          <p className="text-[10px] text-white/40 truncate">Version du {__APP_VERSION__}</p>
         </div>
       </div>
       <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-0.5 scrollbar-thin">
