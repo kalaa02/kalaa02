@@ -290,8 +290,19 @@ export interface Settings {
   forecastDays: number
 }
 
+/** Synchronisation en ligne (Firebase) — propre à l'appareil, jamais envoyé. */
+export interface CloudState {
+  connected: boolean
+  /** compte Firebase de l'appareil */
+  email: string
+  /** dernier horodatage serveur reçu, par collection (ms) */
+  since: Record<string, number>
+  lastRemoteAt?: string
+}
+
 export interface AppState {
   version: number
+  cloud?: CloudState
   users: User[]
   currentUserId: string | null
   categories: Category[]

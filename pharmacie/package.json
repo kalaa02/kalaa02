@@ -12,6 +12,8 @@
   },
   "dependencies": {
     "barcode-detector": "^3.2.6",
+    "firebase": "^13.5.0",
+    "immer": "^11.2.14",
     "lucide-react": "^1.87.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
