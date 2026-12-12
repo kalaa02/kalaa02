@@ -7,7 +7,7 @@ export const UNIT_LABEL_PLURAL: Record<UnitType, string> = { box: 'boîtes', bli
 export type ErrorCode =
   | 'STOCK_INSUFFICIENT' | 'PERMISSION_DENIED' | 'VALIDATION_ERROR' | 'EXPIRED_LOT'
   | 'INVOICE_TOTAL_MISMATCH' | 'PAYMENT_EXCEEDS_BALANCE' | 'INVENTORY_CLOSED'
-  | 'ALREADY_PROCESSED' | 'DUPLICATE_SUSPECTED' | 'NOT_FOUND'
+  | 'ALREADY_PROCESSED' | 'DUPLICATE_SUSPECTED' | 'NOT_FOUND' | 'FORBIDDEN'
 
 export class DomainError extends Error {
   code: ErrorCode
@@ -57,6 +57,9 @@ export function todayISO(now = new Date()): string {
   const d = new Date(now.getTime() - now.getTimezoneOffset() * 60000)
   return d.toISOString().slice(0, 10)
 }
+
+/** Jour local (heure de Lubumbashi sur l'appareil) d'un horodatage ISO. */
+export const dayOf = (iso: string) => todayISO(new Date(iso))
 
 /** RG-001 : un lot dont la date est dépassée est non vendable. */
 export function isExpired(lot: Pick<Lot, 'expiryDate'>, today = todayISO()): boolean {

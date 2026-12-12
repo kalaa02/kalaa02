@@ -4,7 +4,7 @@ import type {
   AppState, Invoice, InvoiceLine, InventorySession, MovementType, Product, Role, Sale, SaleItem,
   StockMovement, UnitType, User,
 } from '../domain/types'
-import { DomainError, allocateFEFO, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice } from '../domain/rules'
+import { DomainError, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice } from '../domain/rules'
 import { uid } from '../domain/format'
 
 export interface Ctx { actor: User; now: string; online: boolean }
@@ -150,6 +150,9 @@ export function createSale(
   if (args.lines.length === 0) throw new DomainError('VALIDATION_ERROR', 'Le panier est vide.')
   guardOp(s, args.operationId)
   const preview = previewSale(s, args.lines, args.locationId)
+  const noPrice = preview.filter((p) => !(p.product.salePriceBase > 0))
+  if (noPrice.length)
+    throw new DomainError('VALIDATION_ERROR', `Prix de vente à définir avant de vendre : ${noPrice.map((p) => p.product.name).join(', ')}.`)
   const missing = preview.filter((p) => p.missing > 0)
   if (missing.length) {
     if (!can(s, ctx.actor, 'sale.noStock'))
@@ -277,12 +280,18 @@ export function archiveExpiredLots(s: AppState, ctx: Ctx): number {
 // ---------- Achats ----------
 export interface InvoiceDraft {
   supplierId: string; invoiceNumber: string; invoiceDate: string; locationId: string; declaredTotal: number
-  lines: Omit<InvoiceLine, 'id'>[]; fromOcr?: boolean
+  lines: Omit<InvoiceLine, 'id'>[]; fromOcr?: boolean; discount?: number; paidOnReceipt?: number; notes?: string[]
 }
+
+export const invoiceGross = (lines: { quantityBase: number; purchasePriceBase: number }[]) =>
+  Math.round(lines.reduce((a, l) => a + l.quantityBase * l.purchasePriceBase, 0) * 100) / 100
+export const invoiceNet = (lines: { quantityBase: number; purchasePriceBase: number }[], discount = 0) =>
+  Math.round((invoiceGross(lines) - (discount || 0)) * 100) / 100
 
 export function saveInvoiceDraft(s: AppState, ctx: Ctx, d: InvoiceDraft, id?: string): Invoice {
   authorize(s, ctx, 'invoice.create')
-  const total = d.lines.reduce((a, l) => a + l.quantityBase * l.purchasePriceBase, 0)
+  if ((d.discount ?? 0) < 0) throw new DomainError('VALIDATION_ERROR', 'La remise ne peut pas être négative.')
+  const total = invoiceNet(d.lines, d.discount)
   if (id) {
     const inv = s.invoices.find((x) => x.id === id)
     if (!inv || inv.status !== 'draft') throw new DomainError('VALIDATION_ERROR', 'Facture déjà validée : modification impossible.')
@@ -313,17 +322,24 @@ export function validateInvoice(s: AppState, ctx: Ctx, id: string): Invoice {
   }
   const dup = s.invoices.find((x) => x.id !== id && x.status === 'validated' && x.supplierId === inv.supplierId && x.invoiceNumber.trim() === inv.invoiceNumber.trim())
   if (dup) throw new DomainError('DUPLICATE_SUSPECTED', 'Une facture validée porte déjà ce numéro pour ce fournisseur.')
-  inv.total = inv.lines.reduce((a, l) => a + l.quantityBase * l.purchasePriceBase, 0)
+  const gross = invoiceGross(inv.lines)
+  inv.total = invoiceNet(inv.lines, inv.discount)
   if (inv.declaredTotal > 0 && Math.abs(inv.declaredTotal - inv.total) > 1)
-    throw new DomainError('INVOICE_TOTAL_MISMATCH', `Le total déclaré (${inv.declaredTotal}) ne correspond pas à la somme des lignes (${Math.round(inv.total)}).`)
+    throw new DomainError('INVOICE_TOTAL_MISMATCH', `Le total déclaré (${inv.declaredTotal}) ne correspond pas au total des lignes${inv.discount ? ' après remise' : ''} (${Math.round(inv.total)}).`)
+  if ((inv.paidOnReceipt ?? 0) > inv.total + 1) throw new DomainError('PAYMENT_EXCEEDS_BALANCE', 'Le montant payé à la réception dépasse le total de la facture.')
+  // La remise globale est répartie au prorata pour obtenir le coût réel de chaque lot.
+  const ratio = gross > 0 ? inv.total / gross : 1
   for (const l of inv.lines) {
-    const lot = { id: uid('lot_'), productId: l.productId, invoiceId: inv.id, batchNumber: l.batchNumber, expiryDate: l.expiryDate, purchasePriceBase: l.purchasePriceBase, status: 'active' as const, createdAt: ctx.now }
+    const cost = Math.round(l.purchasePriceBase * ratio * 100) / 100
+    const lot = { id: uid('lot_'), productId: l.productId, invoiceId: inv.id, batchNumber: l.batchNumber, expiryDate: l.expiryDate, purchasePriceBase: cost, status: 'active' as const, createdAt: ctx.now }
     s.lots.push(lot)
     move(s, ctx, { productId: l.productId, lotId: lot.id, locationId: inv.locationId, type: 'purchase_in', quantityDeltaBase: l.quantityBase, sourceType: 'invoice', sourceId: inv.id })
     const last = s.priceHistory.find((h) => h.productId === l.productId && h.priceType === 'purchase')
-    if (!last || last.newValue !== l.purchasePriceBase)
-      s.priceHistory.unshift({ id: uid('ph_'), productId: l.productId, priceType: 'purchase', oldValue: last?.newValue ?? null, newValue: l.purchasePriceBase, sourceId: inv.id, changedBy: ctx.actor.id, changedAt: ctx.now })
+    if (!last || last.newValue !== cost)
+      s.priceHistory.unshift({ id: uid('ph_'), productId: l.productId, priceType: 'purchase', oldValue: last?.newValue ?? null, newValue: cost, sourceId: inv.id, changedBy: ctx.actor.id, changedAt: ctx.now })
   }
+  if ((inv.paidOnReceipt ?? 0) > 0)
+    inv.payments.push({ id: uid('pay_'), amount: Math.min(inv.paidOnReceipt!, inv.total), paidAt: ctx.now, method: 'Payé à la réception', createdBy: ctx.actor.id })
   inv.status = 'validated'
   inv.validatedBy = ctx.actor.id
   inv.validatedAt = ctx.now
@@ -376,10 +392,10 @@ export function cancelExpense(s: AppState, ctx: Ctx, id: string) {
 }
 
 export function cashSummary(s: AppState, date: string) {
-  const sales = s.sales.filter((x) => x.createdAt.slice(0, 10) === date).reduce((a, x) => a + x.total, 0)
-  const returns = s.customerReturns.filter((r) => r.createdAt.slice(0, 10) === date).reduce((a, r) => a + r.amount, 0)
+  const sales = s.sales.filter((x) => dayOf(x.createdAt) === date).reduce((a, x) => a + x.total, 0)
+  const returns = s.customerReturns.filter((r) => dayOf(r.createdAt) === date).reduce((a, r) => a + r.amount, 0)
   const expenses = s.expenses.filter((e) => e.status === 'active' && e.date === date).reduce((a, e) => a + e.amount, 0)
-  const supplierPayments = s.invoices.flatMap((i) => i.payments).filter((p) => p.paidAt.slice(0, 10) === date && p.method === 'Espèces').reduce((a, p) => a + p.amount, 0)
+  const supplierPayments = s.invoices.flatMap((i) => i.payments).filter((p) => dayOf(p.paidAt) === date && p.method === 'Espèces').reduce((a, p) => a + p.amount, 0)
   return { sales: sales - returns, expenses, supplierPayments, theoretical: sales - returns - expenses - supplierPayments }
 }
 
@@ -458,8 +474,11 @@ export function refreshAlerts(s: AppState, ctx: Ctx) {
   const today = todayISO(new Date(ctx.now))
   const active = new Set<string>()
   const push = (n: Parameters<typeof notify>[2]) => { active.add(n.key); notify(s, ctx, n) }
+  const received = new Set(s.lots.map((l) => l.productId))
   for (const p of s.products.filter((x) => x.active)) {
     const q = sellableQty(p.id, s.balances, s.lots, undefined, today)
+    // Un produit jamais reçu (ex. créé par import, facture encore en brouillon) n'est pas « en rupture ».
+    if (!received.has(p.id)) continue
     if (q <= 0) push({ key: `oos:${p.id}`, type: 'out_of_stock', severity: 'danger', entityType: 'product', entityId: p.id, title: 'Rupture de stock', body: `${p.name} ${p.dosage} n'est plus disponible à la vente.` })
     else if (q <= p.threshold) push({ key: `low:${p.id}`, type: 'low_stock', severity: 'warning', entityType: 'product', entityId: p.id, title: 'Stock sous le seuil', body: `${p.name} ${p.dosage} : ${q} unités restantes (seuil ${p.threshold}).` })
   }
@@ -537,4 +556,77 @@ export const MOVEMENT_LABEL: MovementLabel = {
   purchase_in: 'Entrée achat', sale_out: 'Vente', sale_reversal: 'Annulation vente', customer_return: 'Retour client',
   supplier_return: 'Retour fournisseur', transfer_out: 'Transfert sortant', transfer_in: 'Transfert entrant',
   adjustment: 'Ajustement', inventory_adjustment: 'Ajustement inventaire', expiry_archive: 'Archivage périmé',
+}
+
+/** Saisie du prix de vente (ex. produits créés par import, prix « à fournir »). */
+export function setSalePrice(s: AppState, ctx: Ctx, productId: string, price: number) {
+  authorize(s, ctx, 'catalog.edit')
+  if (!(price > 0)) throw new DomainError('VALIDATION_ERROR', 'Le prix de vente doit être positif.')
+  const p = getProduct(s, productId)
+  if (p.salePriceBase === price) return
+  s.priceHistory.unshift({ id: uid('ph_'), productId, priceType: 'sale', oldValue: p.salePriceBase || null, newValue: price, changedBy: ctx.actor.id, changedAt: ctx.now })
+  p.salePriceBase = price
+  p.updatedAt = ctx.now
+  audit(s, ctx, 'product.price', 'product', productId, { name: p.name, price })
+}
+
+// ---------- Cahier de caisse manuscrit ----------
+export interface JournalLine { productId: string; unit: UnitType; qty: number; amount: number; rawText?: string }
+
+/**
+ * Enregistre les ventes d'un cahier de caisse (vendues sans téléphone) comme UNE vente datée du jour du cahier.
+ * Le montant écrit fait foi ; le stock est sorti en FEFO. Sans stock : exception réservée au Responsable.
+ */
+export function createJournalSale(
+  s: AppState, ctx: Ctx,
+  args: { date: string; lines: JournalLine[]; locationId: string; operationId: string; declaredTotal?: number },
+): Sale {
+  authorize(s, ctx, 'sale.create')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(args.date)) throw new DomainError('VALIDATION_ERROR', 'Date du cahier invalide.')
+  if (args.date > todayISO(new Date(ctx.now))) throw new DomainError('VALIDATION_ERROR', 'La date du cahier ne peut pas être dans le futur.')
+  if (s.cashClosures.some((c) => c.date === args.date))
+    throw new DomainError('VALIDATION_ERROR', 'La caisse de ce jour est déjà clôturée : impossible d’y ajouter des ventes.')
+  if (args.lines.length === 0) throw new DomainError('VALIDATION_ERROR', 'Aucune ligne à enregistrer.')
+  for (const l of args.lines) {
+    if (!l.productId) throw new DomainError('VALIDATION_ERROR', `Ligne « ${l.rawText ?? '?'} » : choisissez le produit.`)
+    if (!(l.qty > 0) || !Number.isInteger(l.qty)) throw new DomainError('VALIDATION_ERROR', `Quantité invalide (« ${l.rawText ?? getProduct(s, l.productId).name} »).`)
+    if (!(l.amount > 0)) throw new DomainError('VALIDATION_ERROR', `Montant manquant (« ${l.rawText ?? getProduct(s, l.productId).name} »).`)
+  }
+  guardOp(s, args.operationId)
+  const preview = previewSale(s, args.lines, args.locationId)
+  const missing = preview.filter((p) => p.missing > 0)
+  if (missing.length && !can(s, ctx.actor, 'sale.noStock'))
+    throw new DomainError('STOCK_INSUFFICIENT', `Stock insuffisant : ${missing.map((m) => m.product.name).join(', ')}. Demandez au Responsable d’enregistrer ce cahier.`)
+  // Vente datée du jour du cahier (midi, heure locale de l'appareil)
+  const createdAt = new Date(`${args.date}T12:00:00`).toISOString()
+  const dctx: Ctx = { ...ctx, now: createdAt }
+  s.counters.sale += 1
+  const sale: Sale = {
+    id: uid('s_'), number: `V-${String(s.counters.sale).padStart(5, '0')}`, status: 'validated', items: [], total: 0,
+    createdBy: ctx.actor.id, createdAt, operationId: args.operationId, offline: !ctx.online, source: 'journal',
+    declaredTotal: args.declaredTotal || undefined,
+  }
+  preview.forEach((p, i) => {
+    const l = args.lines[i]
+    const item: SaleItem = {
+      productId: p.product.id, saleUnit: l.unit, saleQty: l.qty, baseQty: p.baseQty,
+      unitPrice: Math.round((l.amount / l.qty) * 100) / 100, lineTotal: Math.round(l.amount), allocations: p.allocations,
+      uncoveredBase: p.missing || undefined, catalogPrice: unitPrice(p.product, l.unit) || undefined, rawText: l.rawText,
+    }
+    sale.items.push(item)
+    sale.total += item.lineTotal
+    for (const a of p.allocations)
+      move(s, dctx, { productId: p.product.id, lotId: a.lotId, locationId: a.locationId, type: 'sale_out', quantityDeltaBase: -a.quantityBase, sourceType: 'sale', sourceId: sale.id })
+  })
+  if (missing.length) {
+    sale.exception = { justification: `Cahier de caisse du ${args.date} : vendu sans stock enregistré`, approvedBy: ctx.actor.id }
+    notify(s, ctx, { key: `anomaly:${sale.id}`, type: 'anomaly', severity: 'warning', entityType: 'sale', entityId: sale.id, title: 'Cahier : ventes sans stock', body: `${sale.number} — ${missing.map((m) => m.product.name).join(', ')}` })
+  }
+  // Les ventes sont triées de la plus récente à la plus ancienne
+  const at = s.sales.findIndex((x) => x.createdAt <= createdAt)
+  s.sales.splice(at === -1 ? s.sales.length : at, 0, sale)
+  if (!ctx.online) s.syncQueue.push({ operationId: args.operationId, kind: 'sale.create', entityId: sale.id, createdAt: ctx.now })
+  const diffs = sale.items.filter((it) => it.catalogPrice && Math.abs(it.unitPrice - it.catalogPrice) >= 1).length
+  audit(s, ctx, 'sale.journal', 'sale', sale.id, { date: args.date, total: sale.total, declaredTotal: args.declaredTotal, lines: sale.items.length, priceDiffs: diffs, noStock: missing.length })
+  return sale
 }

@@ -1,16 +1,17 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
-  AlertOctagon, ArrowRight, Banknote, CalendarClock, ClipboardCheck, FileText, PackageX, Plus, ShoppingCart,
-  TrendingDown, TrendingUp, Wallet, Receipt, Sparkles,
+  AlertOctagon, ArrowRight, Banknote, CalendarClock, FileText, PackageX, Plus, ShoppingCart,
+  TrendingDown, TrendingUp, Wallet, Receipt, Sparkles, NotebookPen, ChevronLeft, ChevronRight, CalendarDays,
 } from 'lucide-react'
 import { Badge, Button, Card, CardHeader, Empty, Stat, cx } from '../components/ui'
 import { AreaChart, BarList } from '../components/charts'
 import { useStore } from '../data/store'
 import { cashSummary } from '../data/services'
-import { productLabel, salesByDay, stockValue, useMe, useStockMap } from '../data/selectors'
+import { productLabel, salesByDay, stockValue, useCan, useMe, useStockMap } from '../data/selectors'
 import { compactMoney, dateTimeFr, money, timeFr } from '../domain/format'
-import { todayISO } from '../domain/rules'
+import { dayOf, todayISO } from '../domain/rules'
+import type { AppState } from '../domain/types'
 
 export function Dashboard() {
   const s = useStore((x) => x)
@@ -63,7 +64,7 @@ export function Dashboard() {
             {[
               { to: '/vente', icon: ShoppingCart, label: 'Vendre', main: true },
               { to: '/achats/nouvelle', icon: FileText, label: 'Facture' },
-              { to: '/inventaires', icon: ClipboardCheck, label: 'Inventaire' },
+              { to: '/cahier', icon: NotebookPen, label: 'Cahier' },
               { to: '/caisse?depense=1', icon: Wallet, label: 'Dépense' },
             ].map((a) => (
               <Link key={a.to} to={a.to} className={cx('flex flex-col items-center justify-center gap-1.5 rounded-2xl px-4 py-3 text-sm font-medium transition hover:-translate-y-0.5',
@@ -84,6 +85,8 @@ export function Dashboard() {
         <Stat label="Sous le seuil" value={data.low.length} icon={AlertOctagon} tone="warning" hint="produits" onClick={() => nav('/reappro')} />
         <Stat label="Péremptions" value={data.expiring.length} icon={CalendarClock} tone="warning" hint={`lots ≤ ${s.settings.expiryAlertDays} j`} onClick={() => nav('/stock?vue=peremption')} />
       </div>
+
+      <DailyRevenue s={s} />
 
       <div className="grid xl:grid-cols-3 gap-4 sm:gap-6">
         <Card className="xl:col-span-2">
@@ -156,5 +159,71 @@ export function Dashboard() {
         </Card>
       </div>
     </div>
+  )
+}
+
+const shift = (iso: string, days: number) => todayISO(new Date(new Date(iso + 'T12:00:00').getTime() + days * 86400000))
+
+/** Chiffre d'affaires jour par jour : un jour choisi en détail + les 14 derniers jours. */
+function DailyRevenue({ s }: { s: AppState }) {
+  const can = useCan()
+  const today = todayISO()
+  const [day, setDay] = useState(today)
+  const d = useMemo(() => {
+    const days = salesByDay(s, 60)
+    const byDay = new Map(days.map((x) => [x.date, x]))
+    const sales = s.sales.filter((x) => dayOf(x.createdAt) === day)
+    const journal = sales.filter((x) => x.source === 'journal').reduce((a, x) => a + x.total, 0)
+    const sel = byDay.get(day) ?? salesByDay(s, 1, day)[0]
+    const cash = cashSummary(s, day)
+    const last = days.slice(-14).reverse()
+    const max = Math.max(1, ...last.map((x) => x.total))
+    const closure = s.cashClosures.find((c) => c.date === day)
+    return { sel, journal, pos: sel.total - journal, cash, last, max, closure }
+  }, [s, day])
+  const label = (iso: string) => iso === today ? "Aujourd'hui" : iso === shift(today, -1) ? 'Hier' : new Date(iso + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })
+  return (
+    <Card>
+      <CardHeader title="Chiffre d'affaires par jour" subtitle="Ventes au téléphone + ventes reprises du cahier de caisse" icon={CalendarDays}
+        action={<Link to="/cahier" className="text-sm font-medium text-primary hover:underline">Ajouter un cahier</Link>} />
+      <div className="px-5 pb-5 grid lg:grid-cols-[1fr_1.1fr] gap-6">
+        <div>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="secondary" onClick={() => setDay(shift(day, -1))} aria-label="Jour précédent"><ChevronLeft className="size-4" /></Button>
+            <input type="date" max={today} value={day} onChange={(e) => e.target.value && setDay(e.target.value)} className="h-9 flex-1 min-w-0 rounded-xl ring-1 ring-slate-200 px-3 text-sm" />
+            <Button size="sm" variant="secondary" disabled={day >= today} onClick={() => setDay(shift(day, 1))} aria-label="Jour suivant"><ChevronRight className="size-4" /></Button>
+          </div>
+          <p className="mt-4 text-sm text-slate-500 first-letter:uppercase">{label(day)}</p>
+          <p className="text-4xl font-bold text-navy tabular tracking-tight">{money(d.sel.total)}</p>
+          <p className="text-sm text-slate-500 mt-1">{d.sel.count} vente(s){d.closure && <> · <Badge tone="success">caisse clôturée</Badge></>}</p>
+          <div className="mt-4 grid grid-cols-2 gap-2 text-sm">
+            {([
+              ['Au téléphone', money(d.pos), 'text-navy'],
+              ['Depuis le cahier', money(d.journal), 'text-primary'],
+              ['Dépenses', money(d.cash.expenses), 'text-violet-700'],
+              ['Caisse théorique', money(d.cash.theoretical), 'text-success'],
+              ...(can('reports.view') ? [['Marge brute', money(d.sel.margin), 'text-navy']] : []),
+              ...(d.closure ? [['Écart de caisse', money(d.closure.difference), d.closure.difference ? 'text-danger' : 'text-success']] : []),
+            ] as [string, string, string][]).map(([l, v, c]) => (
+              <div key={l} className="rounded-xl bg-slate-50 px-3 py-2"><p className="text-xs text-slate-500">{l}</p><p className={cx('font-semibold tabular', c)}>{v}</p></div>
+            ))}
+          </div>
+        </div>
+        <div>
+          <p className="text-xs font-medium text-slate-500 mb-2">14 derniers jours</p>
+          <ul className="space-y-1">
+            {d.last.map((x) => (
+              <li key={x.date}>
+                <button onClick={() => setDay(x.date)} className={cx('w-full flex items-center gap-3 rounded-lg px-2 py-1 text-left text-sm hover:bg-slate-50', x.date === day && 'bg-primary-50 ring-1 ring-primary/30')}>
+                  <span className="w-20 shrink-0 text-slate-500 capitalize">{new Date(x.date + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: '2-digit' })}</span>
+                  <span className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden"><span className="block h-full rounded-full bg-gradient-to-r from-primary to-[#1B8A9E]" style={{ width: `${(x.total / d.max) * 100}%` }} /></span>
+                  <span className="w-28 shrink-0 text-right font-semibold tabular text-navy">{money(x.total)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </Card>
   )
 }

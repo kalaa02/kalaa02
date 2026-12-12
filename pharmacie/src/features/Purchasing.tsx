@@ -1,13 +1,15 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Banknote, Check, FileText, ImagePlus, Phone, Plus, Sparkles, Trash2, Truck, Wand2, AlertTriangle, Mail, MapPin } from 'lucide-react'
-import { Badge, Button, Card, CardHeader, Empty, Field, Input, Modal, PageHeader, Progress, Select, Table, Tabs, Textarea, cx } from '../components/ui'
+import { ArrowLeft, Banknote, CalendarClock, Check, FileText, FileUp, Phone, Plus, Sparkles, Trash2, Truck, Wand2, AlertTriangle, Mail, MapPin, StickyNote, Tag } from 'lucide-react'
+import { Badge, Button, Card, CardHeader, Empty, Field, Input, Modal, PageHeader, Progress, Select, Table, Tabs, cx } from '../components/ui'
 import { act, setRaw, useStore } from '../data/store'
-import { invoiceBalance, invoicePaid, invoicePayStatus, registerPayment, saveInvoiceDraft, validateInvoice, type InvoiceDraft } from '../data/services'
+import { invoiceBalance, invoiceGross, invoicePaid, invoicePayStatus, registerPayment, saveInvoiceDraft, setSalePrice, validateInvoice, type InvoiceDraft } from '../data/services'
+import { findProductByName } from '../data/importInvoices'
+import { ImportModal, ReaderModal, type DetectedInvoice } from './InvoiceReader'
 import { productLabel, useCan } from '../data/selectors'
 import { UNIT_LABEL, describeQty, factorOf, similarity, todayISO } from '../domain/rules'
 import { dateFr, money, uid } from '../domain/format'
-import type { AppState, Invoice, UnitType } from '../domain/types'
+import type { Invoice, UnitType } from '../domain/types'
 
 const PAY: Record<'unpaid' | 'partial' | 'paid', [string, 'danger' | 'warning' | 'success']> = { unpaid: ['Impayée', 'danger'], partial: ['Partielle', 'warning'], paid: ['Payée', 'success'] }
 
@@ -18,6 +20,8 @@ export function Purchasing() {
   const [params] = useSearchParams()
   const [tab, setTab] = useState<'factures' | 'fournisseurs' | 'dettes'>(params.get('fournisseur') ? 'fournisseurs' : 'factures')
   const [supModal, setSupModal] = useState(false)
+  const [reader, setReader] = useState(false)
+  const [importing, setImporting] = useState(false)
   const supName = (id: string) => s.suppliers.find((x) => x.id === id)?.name ?? '—'
   const debts = s.invoices.filter((i) => i.status === 'validated' && invoiceBalance(i) > 0)
   const totalDebt = debts.reduce((a, i) => a + invoiceBalance(i), 0)
@@ -27,6 +31,8 @@ export function Purchasing() {
       <PageHeader title="Achats & fournisseurs" subtitle="Factures, lots, paiements et dettes" icon={Truck}
         actions={<>
           {can('users.manage') && <Button variant="secondary" icon={Plus} onClick={() => setSupModal(true)}>Fournisseur</Button>}
+          {can('catalog.edit') && <Button variant="secondary" icon={FileUp} onClick={() => setImporting(true)}>Importer</Button>}
+          <Button variant="secondary" icon={Wand2} className="ring-violet-200 text-violet-700" onClick={() => setReader(true)}>Lire des factures</Button>
           <Button icon={FileText} onClick={() => nav('/achats/nouvelle')}>Nouvelle facture</Button>
         </>} />
       <div className="grid sm:grid-cols-3 gap-4 mb-6">
@@ -50,7 +56,7 @@ export function Purchasing() {
                   <td className="px-4 py-3 text-slate-500">{i.lines.length}</td>
                   <td className="px-4 py-3 font-semibold tabular text-navy whitespace-nowrap">{money(i.total)}</td>
                   <td className="px-4 py-3 w-40">{i.status === 'validated' && <><Progress value={(invoicePaid(i) / Math.max(1, i.total)) * 100} tone={PAY[ps][1] === 'danger' ? 'danger' : PAY[ps][1] === 'warning' ? 'warning' : 'success'} /><p className="text-[11px] text-slate-400 mt-1 tabular">{money(invoicePaid(i))}</p></>}</td>
-                  <td className="px-4 py-3">{i.status === 'draft' ? <Badge tone="violet">Brouillon</Badge> : <Badge tone={PAY[ps][1]} dot>{PAY[ps][0]}</Badge>}</td>
+                  <td className="px-4 py-3">{i.status === 'draft' ? <span className="flex gap-1.5"><Badge tone="violet">Brouillon</Badge>{i.lines.some((l) => l.flag) && <Badge tone="warning">{i.lines.filter((l) => l.flag).length} à vérifier</Badge>}</span> : <Badge tone={PAY[ps][1]} dot>{PAY[ps][0]}</Badge>}</td>
                 </tr>
               )
             })}
@@ -83,6 +89,8 @@ export function Purchasing() {
         )}
       </Card>
       {supModal && <SupplierModal onClose={() => setSupModal(false)} />}
+      {reader && <ReaderModal onClose={() => setReader(false)} />}
+      {importing && <ImportModal onClose={() => setImporting(false)} />}
     </div>
   )
 }
@@ -107,7 +115,10 @@ function SupplierModal({ onClose }: { onClose: () => void }) {
 }
 
 // ---------- Éditeur de facture ----------
-interface EditLine { key: string; productId: string; unit: UnitType; qty: number; unitCost: number; expiryDate: string; batchNumber: string; rawName?: string; confidence?: number }
+interface EditLine {
+  key: string; productId: string; unit: UnitType; qty: number; unitCost: number; expiryDate: string; batchNumber: string
+  rawName?: string; confidence?: number; flag?: string; note?: string; salePrice?: string
+}
 
 export function InvoicePage() {
   const { id } = useParams()
@@ -124,29 +135,46 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
   const nav = useNavigate()
   const [head, setHead] = useState({
     supplierId: inv?.supplierId ?? s.suppliers[0]?.id ?? '', invoiceNumber: inv?.invoiceNumber ?? '', invoiceDate: inv?.invoiceDate ?? todayISO(),
-    locationId: inv?.locationId ?? 'loc_reserve', declaredTotal: inv?.declaredTotal ? String(inv.declaredTotal) : '',
+    locationId: inv?.locationId ?? s.locations.find((l) => l.type === 'storage')?.id ?? s.locations[0]?.id ?? '',
+    declaredTotal: inv?.declaredTotal ? String(inv.declaredTotal) : '',
+    discount: inv?.discount ? String(inv.discount) : '', paidOnReceipt: inv?.paidOnReceipt ? String(inv.paidOnReceipt) : '',
   })
   const [fromOcr, setFromOcr] = useState(!!inv?.fromOcr)
-  const [lines, setLines] = useState<EditLine[]>(() => inv?.lines.map((l) => ({ key: l.id, productId: l.productId, unit: 'unit', qty: l.quantityBase, unitCost: l.purchasePriceBase, expiryDate: l.expiryDate, batchNumber: l.batchNumber ?? '', rawName: l.rawName, confidence: l.confidence })) ?? [])
+  const baseUnit = (pid: string): UnitType => s.products.find((p) => p.id === pid)?.units.find((u) => u.factorToBaseUnit === 1)?.unitType ?? 'unit'
+  const [lines, setLines] = useState<EditLine[]>(() => inv?.lines.map((l) => ({
+    key: l.id, productId: l.productId, unit: baseUnit(l.productId), qty: l.quantityBase, unitCost: l.purchasePriceBase, expiryDate: l.expiryDate,
+    batchNumber: l.batchNumber ?? '', rawName: l.rawName, confidence: l.confidence, flag: l.flag, note: l.note,
+  })) ?? [])
   const [ocr, setOcr] = useState(false)
   const [image, setImage] = useState<string | null>(null)
+  const [bulkExpiry, setBulkExpiry] = useState('')
 
   const prod = (pid: string) => s.products.find((p) => p.id === pid)
   const baseOf = (l: EditLine) => { const p = prod(l.productId); return p ? Math.round(l.qty * factorOf(p, l.unit)) : 0 }
   const costBase = (l: EditLine) => { const p = prod(l.productId); return p ? l.unitCost / factorOf(p, l.unit) : 0 }
-  const total = lines.reduce((a, l) => a + l.qty * l.unitCost, 0)
+  const gross = invoiceGross(lines.map((l) => ({ quantityBase: l.qty, purchasePriceBase: l.unitCost })))
+  const discount = Number(head.discount) || 0
+  const total = Math.round((gross - discount) * 100) / 100
   const declared = Number(head.declaredTotal) || 0
   const mismatch = declared > 0 && Math.abs(declared - total) > 1
+  const missingExpiry = lines.filter((l) => !l.expiryDate).length
+  const flagged = lines.filter((l) => l.flag).length
+  const noPrice = lines.filter((l) => { const p = prod(l.productId); return p && !(p.salePriceBase > 0) && !(Number(l.salePrice) > 0) }).length
 
   const draft = (): InvoiceDraft => ({
-    ...head, declaredTotal: declared, fromOcr,
-    lines: lines.map((l) => ({ productId: l.productId, quantityBase: baseOf(l), purchasePriceBase: Math.round(costBase(l) * 100) / 100, expiryDate: l.expiryDate, batchNumber: l.batchNumber || undefined, rawName: l.rawName, confidence: l.confidence })),
+    supplierId: head.supplierId, invoiceNumber: head.invoiceNumber, invoiceDate: head.invoiceDate, locationId: head.locationId,
+    declaredTotal: declared, fromOcr, discount, paidOnReceipt: Number(head.paidOnReceipt) || 0, notes: inv?.notes,
+    lines: lines.map((l) => ({
+      productId: l.productId, quantityBase: baseOf(l), purchasePriceBase: Math.round(costBase(l) * 100) / 100, expiryDate: l.expiryDate,
+      batchNumber: l.batchNumber || undefined, rawName: l.rawName, confidence: l.confidence, flag: l.flag, note: l.note,
+    })),
   })
   const up = (k: string, patch: Partial<EditLine>) => setLines((ls) => ls.map((l) => (l.key === k ? { ...l, ...patch } : l)))
   const addLine = () => setLines((ls) => [...ls, { key: uid(), productId: '', unit: 'box', qty: 1, unitCost: 0, expiryDate: '', batchNumber: '' }])
 
   const save = (validate: boolean) => {
     const res = act((d, c) => {
+      for (const l of lines) if (Number(l.salePrice) > 0 && l.productId) setSalePrice(d, c, l.productId, Number(l.salePrice))
       const saved = saveInvoiceDraft(d, c, draft(), inv?.id)
       if (validate) validateInvoice(d, c, saved.id)
       return saved.id
@@ -154,14 +182,40 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
     if (res) nav(`/achats/${res}`)
   }
 
+  const useDetected = (d: DetectedInvoice, thumb?: string) => {
+    setFromOcr(true)
+    if (thumb) setImage(thumb)
+    const sup = s.suppliers.find((x) => x.name.toUpperCase() === d.supplier.toUpperCase())
+    setHead((h) => ({
+      ...h, invoiceNumber: d.number || h.invoiceNumber, invoiceDate: d.date || h.invoiceDate, supplierId: sup?.id ?? h.supplierId,
+      declaredTotal: d.declaredTotal ? String(d.declaredTotal) : h.declaredTotal,
+      discount: d.discountPct && d.declaredTotal ? String(Math.round((invoiceGross(d.lines.map((l) => ({ quantityBase: l.qty, purchasePriceBase: l.unitPrice }))) - d.declaredTotal) * 100) / 100) : h.discount,
+    }))
+    setLines((ls) => [...ls, ...d.lines.map((l) => {
+      const exact = findProductByName(s, l.name)
+      const best = exact ? { p: exact, sc: 1 } : s.products.map((p) => ({ p, sc: similarity(p.name, l.name) })).sort((a, b) => b.sc - a.sc)[0]
+      const confident = best && best.sc > 0.6
+      return {
+        key: uid(), productId: confident ? best.p.id : '', unit: confident ? baseUnit(best.p.id) : 'box' as UnitType, qty: l.qty, unitCost: l.unitPrice,
+        expiryDate: '', batchNumber: '', rawName: l.name, confidence: Math.min(l.confidence, confident ? best.sc : 0.5),
+      }
+    })])
+  }
+
   return (
     <div>
       <Link to="/achats" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-primary mb-4"><ArrowLeft className="size-4" /> Achats</Link>
       <PageHeader title={inv ? `Brouillon ${inv.invoiceNumber}` : 'Nouvelle facture fournisseur'} subtitle="Les lots et mouvements d'entrée sont créés uniquement à la validation" icon={FileText}
-        actions={<Button variant="secondary" icon={Wand2} onClick={() => setOcr(true)} className="ring-violet-200 text-violet-700">Lecture IA de facture</Button>} />
+        actions={<Button variant="secondary" icon={Wand2} onClick={() => setOcr(true)} className="ring-violet-200 text-violet-700">Lire une facture (PDF / photo)</Button>} />
 
       <div className="grid xl:grid-cols-[1fr_320px] gap-6">
         <div className="space-y-6">
+          {!!inv?.notes?.length && (
+            <Card className="p-4 bg-amber-50/60 ring-amber-200">
+              <p className="flex items-center gap-2 text-sm font-semibold text-amber-900"><StickyNote className="size-4" /> Remarques sur cette facture</p>
+              <ul className="mt-2 space-y-1 text-sm text-amber-900/90 list-disc pl-5">{inv.notes.map((n) => <li key={n}>{n}</li>)}</ul>
+            </Card>
+          )}
           <Card className="p-5">
             <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <Field label="Fournisseur"><Select value={head.supplierId} onChange={(e) => setHead({ ...head, supplierId: e.target.value })}>{s.suppliers.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</Select></Field>
@@ -171,26 +225,42 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
             </div>
           </Card>
           <Card>
-            <CardHeader title="Lignes" subtitle="Quantité, coût, lot et péremption" action={<Button size="sm" icon={Plus} onClick={addLine}>Ligne</Button>} />
-            {lines.length === 0 ? <Empty icon={FileText} title="Aucune ligne" text="Ajoutez des lignes ou utilisez la lecture IA." action={<Button icon={Plus} onClick={addLine}>Ajouter une ligne</Button>} /> : (
+            <CardHeader title="Lignes" subtitle={`${lines.length} ligne(s) · quantité, coût, lot et péremption`} action={<Button size="sm" icon={Plus} onClick={addLine}>Ligne</Button>} />
+            {missingExpiry > 0 && (
+              <div className="mx-4 mb-3 flex flex-wrap items-end gap-2 rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200">
+                <p className="flex-1 min-w-48 text-sm text-slate-600"><CalendarClock className="inline size-4 text-warning mr-1" /> {missingExpiry} ligne(s) sans date de péremption (obligatoire pour valider). Appliquer une même date :</p>
+                <Input type="date" value={bulkExpiry} onChange={(e) => setBulkExpiry(e.target.value)} className="w-44" />
+                <Button size="sm" variant="secondary" disabled={!bulkExpiry} onClick={() => setLines((ls) => ls.map((l) => (l.expiryDate ? l : { ...l, expiryDate: bulkExpiry })))}>Aux lignes vides</Button>
+              </div>
+            )}
+            {lines.length === 0 ? <Empty icon={FileText} title="Aucune ligne" text="Ajoutez des lignes ou lisez une facture (PDF / photo)." action={<Button icon={Plus} onClick={addLine}>Ajouter une ligne</Button>} /> : (
               <div className="px-4 pb-4 space-y-3">
                 {lines.map((l) => {
                   const p = prod(l.productId)
                   const low = l.confidence !== undefined && l.confidence < 0.7
+                  const priceMissing = p && !(p.salePriceBase > 0)
                   return (
-                    <div key={l.key} className={cx('rounded-2xl p-4 ring-1', low ? 'bg-amber-50/50 ring-amber-300' : !l.productId ? 'ring-red-200' : 'ring-slate-200')}>
-                      {l.rawName && <p className="mb-2 text-xs text-violet-700 flex items-center gap-1.5"><Sparkles className="size-3.5" /> Lu : « {l.rawName} » <Badge tone={low ? 'warning' : 'success'}>confiance {Math.round((l.confidence ?? 0) * 100)} %</Badge></p>}
+                    <div key={l.key} className={cx('rounded-2xl p-4 ring-1', l.flag || low ? 'bg-amber-50/50 ring-amber-300' : !l.productId ? 'ring-red-200' : 'ring-slate-200')}>
+                      {l.flag && <p className="mb-2 text-xs text-amber-900 flex flex-wrap items-center gap-1.5"><AlertTriangle className="size-3.5" /> <Badge tone="warning">{l.flag}</Badge> {l.note}</p>}
+                      {l.rawName && l.confidence !== undefined && <p className="mb-2 text-xs text-violet-700 flex items-center gap-1.5"><Sparkles className="size-3.5" /> Lu : « {l.rawName} » <Badge tone={low ? 'warning' : 'success'}>confiance {Math.round(l.confidence * 100)} %</Badge></p>}
                       <div className="grid grid-cols-2 md:grid-cols-12 gap-2 items-end">
-                        <Field label="Produit" className="col-span-2 md:col-span-4"><Select value={l.productId} onChange={(e) => up(l.key, { productId: e.target.value })}><option value="">— Choisir —</option>{s.products.map((x) => <option key={x.id} value={x.id}>{productLabel(x)}</option>)}</Select></Field>
+                        <Field label="Produit" className="col-span-2 md:col-span-4"><Select value={l.productId} onChange={(e) => up(l.key, { productId: e.target.value, unit: baseUnit(e.target.value) })}><option value="">— Choisir —</option>{s.products.map((x) => <option key={x.id} value={x.id}>{productLabel(x)}</option>)}</Select></Field>
                         <Field label="Unité" className="md:col-span-2"><Select value={l.unit} onChange={(e) => up(l.key, { unit: e.target.value as UnitType })}>{(p?.units ?? [{ unitType: 'box' as UnitType }]).map((u) => <option key={u.unitType} value={u.unitType}>{UNIT_LABEL[u.unitType]}</option>)}</Select></Field>
-                        <Field label="Qté" className="md:col-span-1"><Input type="number" min={1} value={l.qty} onChange={(e) => up(l.key, { qty: Number(e.target.value) })} /></Field>
+                        <Field label="Qté" className="md:col-span-2"><Input type="number" min={1} value={l.qty} onChange={(e) => up(l.key, { qty: Number(e.target.value) })} /></Field>
                         <Field label="Coût / unité achat" className="md:col-span-2"><Input type="number" min={0} value={l.unitCost || ''} onChange={(e) => up(l.key, { unitCost: Number(e.target.value) })} /></Field>
-                        <Field label="Péremption" className="md:col-span-2"><Input type="date" value={l.expiryDate} onChange={(e) => up(l.key, { expiryDate: e.target.value })} className={cx(!l.expiryDate && 'ring-red-300')} /></Field>
-                        <div className="md:col-span-1 flex justify-end"><Button variant="ghost" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))} aria-label="Supprimer"><Trash2 className="size-4" /></Button></div>
+                        <Field label="Péremption" className="col-span-2 md:col-span-2"><Input type="date" value={l.expiryDate} onChange={(e) => up(l.key, { expiryDate: e.target.value })} className={cx(!l.expiryDate && 'ring-red-300')} /></Field>
                         <Field label="N° de lot" className="md:col-span-3"><Input value={l.batchNumber} onChange={(e) => up(l.key, { batchNumber: e.target.value })} className="font-mono" /></Field>
-                        <div className="col-span-2 md:col-span-9 text-xs text-slate-500 md:text-right pb-2">
-                          {p && <>= {baseOf(l)} u. ({describeQty(p, baseOf(l))}) · {money(costBase(l))}/u. · prix de vente {money(p.salePriceBase)}/u. · <b className="text-navy">{money(l.qty * l.unitCost)}</b>
-                            {costBase(l) > 0 && costBase(l) >= p.salePriceBase && <span className="text-danger font-medium"> · coût ≥ prix de vente !</span>}</>}
+                        {priceMissing && can('catalog.edit') && (
+                          <Field label={<span className="flex items-center gap-1 text-warning"><Tag className="size-3.5" /> Prix de vente / {UNIT_LABEL[p.units.find((u) => u.factorToBaseUnit === 1)?.unitType ?? 'unit'].toLowerCase()}</span>} className="md:col-span-3">
+                            <Input type="number" min={0} value={l.salePrice ?? ''} placeholder="à fournir" onChange={(e) => setLines((ls) => ls.map((x) => (x.productId === l.productId ? { ...x, salePrice: e.target.value } : x)))} className="ring-amber-300" />
+                          </Field>
+                        )}
+                        <div className={cx('col-span-2 text-xs text-slate-500 md:text-right pb-2 flex items-end justify-end gap-2', priceMissing && can('catalog.edit') ? 'md:col-span-6' : 'md:col-span-9')}>
+                          <span className="flex-1">
+                          {p && <>= {baseOf(l)} u. ({describeQty(p, baseOf(l))}) · {money(costBase(l))}/u. · prix de vente {p.salePriceBase > 0 ? `${money(p.salePriceBase)}/u.` : <span className="text-warning font-medium">à définir</span>} · <b className="text-navy">{money(l.qty * l.unitCost)}</b>
+                            {costBase(l) > 0 && p.salePriceBase > 0 && costBase(l) >= p.salePriceBase && <span className="text-danger font-medium"> · coût ≥ prix de vente !</span>}</>}
+                          </span>
+                          <Button variant="ghost" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))} aria-label="Supprimer la ligne"><Trash2 className="size-4" /></Button>
                         </div>
                       </div>
                     </div>
@@ -204,117 +274,30 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
         <div className="space-y-4 xl:sticky xl:top-24 h-fit">
           <Card className="p-5 space-y-4">
             <div className="flex justify-between text-sm"><span className="text-slate-500">Lignes</span><span className="font-medium">{lines.length}</span></div>
-            <div className="flex justify-between items-end"><span className="text-sm text-slate-500">Total calculé</span><span className="text-2xl font-bold text-navy tabular">{money(total)}</span></div>
+            <div className="flex justify-between text-sm"><span className="text-slate-500">Total des lignes</span><span className="font-medium tabular">{money(gross)}</span></div>
+            <Field label="Remise (FC)" hint="Ex. remise 5 % Prince Pharma"><Input type="number" min={0} value={head.discount} onChange={(e) => setHead({ ...head, discount: e.target.value })} /></Field>
+            <div className="flex justify-between items-end"><span className="text-sm text-slate-500">Net à payer</span><span className="text-2xl font-bold text-navy tabular">{money(total)}</span></div>
             <Field label="Total déclaré sur la facture" hint="Contrôle de cohérence avant validation"><Input type="number" value={head.declaredTotal} onChange={(e) => setHead({ ...head, declaredTotal: e.target.value })} /></Field>
             {mismatch && <p className="flex gap-2 text-sm text-danger bg-red-50 rounded-xl p-3"><AlertTriangle className="size-4 shrink-0 mt-0.5" /> Écart de {money(declared - total)} entre le total déclaré et les lignes.</p>}
             {declared > 0 && !mismatch && <p className="flex gap-2 text-sm text-success bg-emerald-50 rounded-xl p-3"><Check className="size-4" /> Totaux cohérents</p>}
-            {image && <img src={image} alt="Photo de la facture" className="rounded-xl ring-1 ring-slate-200 max-h-60 w-full object-contain bg-slate-50" />}
-            <div className="grid gap-2 pt-2">
+            <Field label="Déjà payé à la réception (FC)" hint="Enregistré comme paiement à la validation"><Input type="number" min={0} value={head.paidOnReceipt} onChange={(e) => setHead({ ...head, paidOnReceipt: e.target.value })} /></Field>
+            {image && <img src={image} alt="Facture lue" className="rounded-xl ring-1 ring-slate-200 max-h-60 w-full object-contain bg-slate-50" />}
+            <div className="space-y-1.5 text-xs">
+              {flagged > 0 && <p className="text-amber-800">• {flagged} ligne(s) signalée(s) à vérifier</p>}
+              {missingExpiry > 0 && <p className="text-danger">• {missingExpiry} date(s) de péremption manquante(s)</p>}
+              {noPrice > 0 && <p className="text-amber-800">• {noPrice} produit(s) sans prix de vente (vente bloquée)</p>}
+            </div>
+            <div className="grid gap-2 pt-1">
               <Button variant="secondary" onClick={() => save(false)}>Enregistrer le brouillon</Button>
-              <Button icon={Check} onClick={() => save(true)} disabled={!can('invoice.validate') || lines.length === 0 || mismatch}>Valider la facture</Button>
+              <Button icon={Check} onClick={() => save(true)} disabled={!can('invoice.validate') || lines.length === 0 || mismatch || missingExpiry > 0}>Valider la facture</Button>
               {!can('invoice.validate') && <p className="text-xs text-slate-500 text-center">La validation est réservée au responsable.</p>}
-              {fromOcr && <p className="text-xs text-violet-700 text-center">Pré-rempli par lecture IA — vérifiez chaque ligne avant validation.</p>}
+              {fromOcr && <p className="text-xs text-violet-700 text-center">Pré-rempli par lecture automatique — vérifiez chaque ligne avant validation.</p>}
             </div>
           </Card>
         </div>
       </div>
-      {ocr && <OcrModal s={s} onClose={() => setOcr(false)} onResult={(r) => {
-        setFromOcr(true)
-        if (r.image) setImage(r.image)
-        if (r.invoiceNumber) setHead((h) => ({ ...h, invoiceNumber: r.invoiceNumber!, declaredTotal: r.total ? String(r.total) : h.declaredTotal, supplierId: r.supplierId ?? h.supplierId }))
-        setLines((ls) => [...ls, ...r.lines])
-      }} />}
+      {ocr && <ReaderModal onClose={() => setOcr(false)} onUse={useDetected} />}
     </div>
-  )
-}
-
-// ---------- Lecture IA / OCR (F-012, section 24) ----------
-interface OcrResult { invoiceNumber?: string; total?: number; supplierId?: string; image?: string; lines: EditLine[] }
-
-const SAMPLE = `FOURNISSEUR DEMO 1 - GROSSISTE
-Facture N° FD-2026-219   Date: 03/12/2026
-Paracetamol 500mg bte/100   x 5   3200   lot PA2611  exp 08/2028
-Amoxiciline 500 mg gel. bte 24   x 4   2700  lot AM771 exp 03/2028
-Artemether Lumefantrine 20/120  x 6  6000  lot AL55  exp 11/2027
-Vitamine C 500  x 3   2500   exp 01/2028
-Produit inconnu XYZ  x 2  1000
-TOTAL : 75800`
-
-function parseInvoiceText(text: string, s: AppState): OcrResult {
-  const res: OcrResult = { lines: [] }
-  const num = text.match(/factur\w*\s*n[°o]?\s*[:\s]*([A-Z0-9][\w-]+)/i)
-  if (num) res.invoiceNumber = num[1]
-  const tot = text.match(/total\s*[:\s]*([\d\s.,]+)/i)
-  if (tot) res.total = Number(tot[1].replace(/[\s.,]/g, ''))
-  const supLine = text.split('\n')[0]
-  const sup = s.suppliers.map((x) => ({ x, sc: similarity(x.name, supLine) })).sort((a, b) => b.sc - a.sc)[0]
-  if (sup && sup.sc > 0.4) res.supplierId = sup.x.id
-  for (const raw of text.split('\n')) {
-    const m = raw.match(/^(.+?)\s+x\s*(\d+)\s+([\d.,]+)(.*)$/i)
-    if (!m) continue
-    const name = m[1].trim()
-    const rest = m[4]
-    const exp = rest.match(/exp\w*\s*(\d{1,2})[/-](\d{2,4})/i)
-    const lot = rest.match(/lot\s*([A-Z0-9-]+)/i)
-    const best = s.products.map((p) => ({ p, sc: Math.max(similarity(`${p.name} ${p.dosage}`, name), similarity(p.name, name.split(/\s+\d/)[0])) })).sort((a, b) => b.sc - a.sc)[0]
-    const confident = best && best.sc > 0.45
-    let expiryDate = ''
-    if (exp) { const y = exp[2].length === 2 ? '20' + exp[2] : exp[2]; const mm = exp[1].padStart(2, '0'); expiryDate = `${y}-${mm}-28` }
-    res.lines.push({
-      key: uid(), rawName: name, confidence: confident ? Math.min(0.98, best.sc + 0.15) : best?.sc ?? 0,
-      productId: confident ? best.p.id : '', unit: confident ? best.p.units[0].unitType : 'box',
-      qty: Number(m[2]), unitCost: Number(m[3].replace(/[.,]/g, '')), expiryDate, batchNumber: lot?.[1] ?? '',
-    })
-  }
-  return res
-}
-
-function OcrModal({ s, onClose, onResult }: { s: AppState; onClose: () => void; onResult: (r: OcrResult) => void }) {
-  const [text, setText] = useState('')
-  const [image, setImage] = useState<string | null>(null)
-  const [keepImage, setKeepImage] = useState(false)
-  const preview = useMemo(() => (text.trim() ? parseInvoiceText(text, s) : null), [text, s])
-  return (
-    <Modal open onClose={onClose} size="xl" title={<span className="flex items-center gap-2"><Wand2 className="size-5 text-violet-600" /> Lecture IA de facture</span>}
-      subtitle="L'IA accélère la saisie : rien n'est validé sans votre contrôle (RG-014)."
-      footer={<><Button variant="secondary" onClick={onClose}>Annuler</Button><Button disabled={!preview?.lines.length} onClick={() => { onResult({ ...preview!, image: keepImage ? image ?? undefined : undefined }); onClose() }}>Pré-remplir le brouillon ({preview?.lines.length ?? 0} lignes)</Button></>}>
-      <div className="grid lg:grid-cols-2 gap-5">
-        <div className="space-y-3">
-          <label className="flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 p-6 text-center cursor-pointer hover:border-primary hover:bg-primary-50/40 transition">
-            {image ? <img src={image} alt="" className="max-h-48 rounded-lg" /> : <><ImagePlus className="size-8 text-slate-400" /><span className="text-sm text-slate-600">Photo de la facture (facultative)</span></>}
-            <input type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) { const r = new FileReader(); r.onload = () => setImage(r.result as string); r.readAsDataURL(f) } }} />
-          </label>
-          {image && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={keepImage} onChange={(e) => setKeepImage(e.target.checked)} className="accent-primary" /> Associer la photo à la facture</label>}
-          <Field label="Texte de la facture" hint={<>Collez le texte extrait (OCR du téléphone, PDF…). <button type="button" className="text-primary underline" onClick={() => setText(SAMPLE)}>Essayer un exemple</button></>}>
-            <Textarea value={text} onChange={(e) => setText(e.target.value)} className="min-h-56 font-mono text-xs" placeholder={'Nom produit  x qté  prix  lot XXX  exp MM/AAAA'} />
-          </Field>
-          <p className="text-[11px] text-slate-400">Dans cette version, l'analyse est effectuée localement sur le texte. Le branchement d'un service OCR/IA côté serveur (Cloud Function) est prévu par l'architecture.</p>
-        </div>
-        <div>
-          <p className="text-sm font-medium text-slate-700 mb-2">Champs détectés</p>
-          {!preview ? <Empty icon={Sparkles} title="En attente du texte" /> : (
-            <div className="space-y-2">
-              <div className="grid grid-cols-3 gap-2 text-sm">
-                <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">N°</p><p className="font-medium">{preview.invoiceNumber ?? '—'}</p></div>
-                <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Fournisseur</p><p className="font-medium truncate">{s.suppliers.find((x) => x.id === preview.supplierId)?.name ?? '—'}</p></div>
-                <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Total</p><p className="font-medium">{preview.total ? money(preview.total) : '—'}</p></div>
-              </div>
-              {preview.lines.map((l) => {
-                const p = s.products.find((x) => x.id === l.productId)
-                const low = (l.confidence ?? 0) < 0.7
-                return (
-                  <div key={l.key} className={cx('rounded-xl p-3 ring-1 text-sm', low ? 'ring-amber-300 bg-amber-50/60' : 'ring-slate-200')}>
-                    <div className="flex justify-between gap-2"><span className="text-slate-500 truncate">« {l.rawName} »</span><Badge tone={low ? 'warning' : 'success'}>{Math.round((l.confidence ?? 0) * 100)} %</Badge></div>
-                    <p className="mt-1 font-medium text-navy">→ {p ? productLabel(p) : <span className="text-danger">produit à associer manuellement</span>}</p>
-                    <p className="text-xs text-slate-500">{l.qty} × {money(l.unitCost)} {l.batchNumber && `· lot ${l.batchNumber}`} {l.expiryDate && `· exp. ${l.expiryDate.slice(0, 7)}`}</p>
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-    </Modal>
   )
 }
 
@@ -339,7 +322,7 @@ function InvoiceView({ inv }: { inv: Invoice }) {
               const p = s.products.find((x) => x.id === l.productId)!
               return (
                 <tr key={l.id}>
-                  <td className="px-4 py-3"><Link to={`/produits/${p.id}`} className="font-medium text-navy hover:text-primary">{productLabel(p)}</Link>{l.rawName && <p className="text-xs text-violet-600">IA : « {l.rawName} »</p>}</td>
+                  <td className="px-4 py-3"><Link to={`/produits/${p.id}`} className="font-medium text-navy hover:text-primary">{productLabel(p)}</Link>{l.rawName && l.rawName !== p.name && <p className="text-xs text-violet-600">Sur la facture : « {l.rawName} »</p>}{l.flag && <p className="text-xs text-amber-800">{l.flag}{l.note ? ` — ${l.note}` : ''}</p>}</td>
                   <td className="px-4 py-3 font-mono text-xs">{l.batchNumber ?? '—'}</td>
                   <td className="px-4 py-3 whitespace-nowrap">{dateFr(l.expiryDate)}</td>
                   <td className="px-4 py-3 tabular">{l.quantityBase} <span className="text-xs text-slate-400">{describeQty(p, l.quantityBase)}</span></td>
@@ -351,7 +334,9 @@ function InvoiceView({ inv }: { inv: Invoice }) {
           </Table>
         </Card>
         <Card className="p-5 h-fit space-y-4">
+          {!!inv.notes?.length && <ul className="rounded-xl bg-amber-50 p-3 text-xs text-amber-900 space-y-1 list-disc pl-6">{inv.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
           <div className="flex justify-between items-center"><span className="text-sm text-slate-500">Statut</span><Badge tone={PAY[ps][1]} dot>{PAY[ps][0]}</Badge></div>
+          {!!inv.discount && <div className="flex justify-between text-sm"><span className="text-slate-500">Remise</span><span className="tabular">− {money(inv.discount)}</span></div>}
           <div className="flex justify-between"><span className="text-sm text-slate-500">Total</span><span className="font-bold text-navy tabular">{money(inv.total)}</span></div>
           <div className="flex justify-between"><span className="text-sm text-slate-500">Réglé</span><span className="font-semibold text-success tabular">{money(invoicePaid(inv))}</span></div>
           <Progress value={(invoicePaid(inv) / Math.max(1, inv.total)) * 100} tone="success" />

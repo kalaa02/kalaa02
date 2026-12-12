@@ -12,6 +12,9 @@ export interface User {
   active: boolean
   authProvider: 'password' | 'google'
   createdAt: string
+  /** PBKDF2 (hex). Absent : le mot de passe sera choisi à la première connexion. */
+  passwordHash?: string
+  passwordSalt?: string
 }
 
 export interface ProductUnit {
@@ -101,6 +104,10 @@ export interface SaleItem {
   allocations: SaleAllocation[]
   /** quantité vendue hors stock (exception responsable) */
   uncoveredBase?: number
+  /** prix catalogue au moment de la saisie (ventes reprises du cahier, où le montant écrit fait foi) */
+  catalogPrice?: number
+  /** texte lu dans le cahier de caisse */
+  rawText?: string
 }
 
 export type SaleStatus = 'validated' | 'reversed'
@@ -118,6 +125,10 @@ export interface Sale {
   reversalOf?: string
   reversedBy?: string
   exception?: { justification: string; approvedBy: string }
+  /** 'journal' : vente reprise d'un cahier de caisse manuscrit */
+  source?: 'pos' | 'journal'
+  /** total écrit dans le cahier pour cette page */
+  declaredTotal?: number
 }
 
 export interface CustomerReturn {
@@ -145,6 +156,9 @@ export interface InvoiceLine {
   batchNumber?: string
   rawName?: string
   confidence?: number
+  /** Signalement à vérifier (ligne barrée, gratuite, illisible…) */
+  flag?: string
+  note?: string
 }
 
 export interface SupplierPayment { id: string; amount: number; paidAt: string; method: string; createdBy: string }
@@ -165,6 +179,12 @@ export interface Invoice {
   validatedBy?: string
   validatedAt?: string
   fromOcr?: boolean
+  /** Remise globale en CDF (ex. 5 % Prince Pharma) */
+  discount?: number
+  /** Montant déjà réglé à la réception, enregistré comme paiement à la validation */
+  paidOnReceipt?: number
+  notes?: string[]
+  importedFrom?: string
 }
 
 export interface Expense {

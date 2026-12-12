@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { ArrowRight, Lock, Mail, ShieldCheck, WifiOff, Zap } from 'lucide-react'
 import { Avatar, Button, Field, Input } from '../components/ui'
-import { login, useStore } from '../data/store'
+import { login, setPassword, toast, useStore } from '../data/store'
+import { MIN_PASSWORD, hashPassword, isDemoUser, verifyPassword } from '../utils/password'
 import { normalize } from '../domain/rules'
 
 export function Login() {
@@ -12,17 +13,36 @@ export function Login() {
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(false)
 
-  const submit = (e: React.FormEvent) => {
+  const demoUsers = users.filter((u) => isDemoUser(u.email))
+  const firstTime = (() => { const u = users.find((x) => normalize(x.email) === normalize(email)); return !!u && !u.passwordHash && !isDemoUser(u.email) })()
+  const [pwd2, setPwd2] = useState('')
+
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     setErr('')
     setLoading(true)
-    setTimeout(() => {
+    const fail = (m = 'Identifiants incorrects. Vérifiez votre e-mail et votre mot de passe.') => { setLoading(false); setErr(m) }
+    try {
       const u = users.find((x) => normalize(x.email) === normalize(email))
-      setLoading(false)
       // Message volontairement générique : ne révèle pas si le compte existe.
-      if (!u || pwd.length < 4) return setErr('Identifiants incorrects. Vérifiez votre e-mail et votre mot de passe.')
+      if (!u) return await new Promise((r) => setTimeout(r, 450)).then(() => fail())
+      if (u.passwordHash && u.passwordSalt) {
+        if (!(await verifyPassword(pwd, u.passwordHash, u.passwordSalt))) return fail()
+      } else if (isDemoUser(u.email)) {
+        if (pwd.length < 4) return fail()
+      } else {
+        // Première connexion : le compte choisit son mot de passe.
+        if (pwd.length < MIN_PASSWORD) return fail(`Choisissez un mot de passe d'au moins ${MIN_PASSWORD} caractères.`)
+        if (pwd !== pwd2) return fail('Les deux mots de passe ne sont pas identiques.')
+        setPassword(u.id, await hashPassword(pwd))
+        toast('Mot de passe enregistré. Retenez-le bien.', 'success')
+      }
+      setLoading(false)
       login(u.id)
-    }, 450)
+    } catch (x) {
+      console.error(x)
+      fail('Connexion impossible sur ce navigateur. Ouvrez l’application via son adresse https.')
+    }
   }
 
   return (
@@ -78,20 +98,29 @@ export function Login() {
                 <Input type="password" required value={pwd} onChange={(e) => setPwd(e.target.value)} placeholder="••••••••" className="pl-9 h-11" autoComplete="current-password" />
               </div>
             </Field>
+            {firstTime && <>
+              <p className="text-sm text-primary bg-primary-50 rounded-xl px-3 py-2">Première connexion : choisissez votre mot de passe (au moins {MIN_PASSWORD} caractères).</p>
+              <Field label="Confirmez le mot de passe">
+                <div className="relative">
+                  <Lock className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-slate-400" />
+                  <Input type="password" required value={pwd2} onChange={(e) => setPwd2(e.target.value)} placeholder="••••••••" className="pl-9 h-11" autoComplete="new-password" />
+                </div>
+              </Field>
+            </>}
             {err && <p className="text-sm text-danger bg-red-50 rounded-xl px-3 py-2 ring-1 ring-red-100">{err}</p>}
             <Button size="lg" className="w-full" disabled={loading}>{loading ? 'Connexion…' : <>Se connecter <ArrowRight className="size-4" /></>}</Button>
-            <Button type="button" size="lg" variant="secondary" className="w-full" onClick={() => { const g = users.find((u) => u.authProvider === 'google'); if (g) login(g.id) }}>
+            {demoUsers.some((u) => u.authProvider === 'google') && <Button type="button" size="lg" variant="secondary" className="w-full" onClick={() => { const g = demoUsers.find((u) => u.authProvider === 'google'); if (g) login(g.id) }}>
               <svg viewBox="0 0 24 24" className="size-5"><path fill="#4285F4" d="M22.5 12.2c0-.8-.1-1.4-.2-2H12v3.9h5.9c-.2 1.3-1 3.1-2.9 4.3l4.4 3.4c2.6-2.4 3.1-5.9 3.1-9.6z" /><path fill="#34A853" d="M12 23c3 0 5.4-1 7.3-2.7l-4.4-3.4c-1 .7-2.4 1.2-3.9 1.2-3 0-5.5-2-6.4-4.7l-4.5 3.5C2.1 20.5 6.7 23 12 23z" /><path fill="#FBBC05" d="M5.6 13.4c-.2-.7-.4-1.4-.4-2.2s.1-1.5.4-2.2L1.1 5.6C.4 7.3 0 9.1 0 11.2s.4 3.9 1.1 5.6z" /><path fill="#EA4335" d="M12 4.6c1.7 0 3.2.6 4.4 1.7L20.2 2.6C18 .9 15.2 0 12 0 6.7 0 2.1 2.5 1.1 5.6l4.5 3.4C6.5 6.6 9 4.6 12 4.6z" /></svg>
               Continuer avec Google
-            </Button>
+            </Button>}
           </form>
 
-          <div className="mt-10">
+          {demoUsers.length > 0 && <div className="mt-10">
             <div className="flex items-center gap-3 text-xs text-slate-400 uppercase tracking-wider font-medium">
               <span className="h-px flex-1 bg-slate-200" /> Comptes de démonstration (fictifs) <span className="h-px flex-1 bg-slate-200" />
             </div>
             <div className="mt-4 grid gap-2">
-              {users.map((u) => (
+              {demoUsers.map((u) => (
                 <button key={u.id} onClick={() => login(u.id)}
                   className="group flex items-center gap-3 rounded-2xl bg-white px-4 py-3 text-left ring-1 ring-slate-200 hover:ring-primary hover:shadow-lift transition">
                   <Avatar name={u.displayName} className="size-10" />
@@ -104,7 +133,7 @@ export function Login() {
                 </button>
               ))}
             </div>
-          </div>
+          </div>}
         </div>
       </div>
     </div>

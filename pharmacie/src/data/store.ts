@@ -2,7 +2,7 @@
 import { useRef, useSyncExternalStore } from 'react'
 import type { AppState, User } from '../domain/types'
 import { DomainError } from '../domain/rules'
-import { createSeedState, STATE_VERSION } from './seed'
+import { createEmptyState, createSeedState, STATE_VERSION } from './seed'
 import { refreshAlerts, syncPending, type Ctx } from './services'
 
 const KEY = 'pharmaflow.state'
@@ -102,12 +102,29 @@ export function login(userId: string) {
     s.auditLogs.unshift({ id: 'aud_' + Date.now(), actorId: userId, action: 'auth.sign_in', entityType: 'user', entityId: userId, metadata: { provider: u.authProvider }, createdAt: new Date().toISOString() })
   })
 }
+/** Enregistre le mot de passe (première connexion ou changement). */
+export function setPassword(userId: string, p: { hash: string; salt: string } | null) {
+  setRaw((s) => {
+    const u = s.users.find((x) => x.id === userId)!
+    if (p) { u.passwordHash = p.hash; u.passwordSalt = p.salt } else { delete u.passwordHash; delete u.passwordSalt }
+    s.auditLogs.unshift({ id: 'aud_' + Date.now(), actorId: s.currentUserId ?? userId, action: p ? 'auth.password_set' : 'auth.password_reset', entityType: 'user', entityId: userId, metadata: {}, createdAt: new Date().toISOString() })
+  })
+}
 export function logout() { setRaw((s) => { s.currentUserId = null }) }
 
 export function resetDemo() {
   const keepUser = state.currentUserId
   state = createSeedState()
   state.currentUserId = keepUser
+  persist()
+  emit()
+}
+
+export function startRealData(args: { pharmacyName: string; managerName: string; email: string; password: { hash: string; salt: string } }) {
+  state = createEmptyState(args)
+  const m = state.users[0]
+  m.passwordHash = args.password.hash
+  m.passwordSalt = args.password.salt
   persist()
   emit()
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   Bell, BarChart3, Boxes, ClipboardCheck, Clock, FileText, LayoutDashboard, LogOut, Menu, Package, Search,
-  Settings, ShoppingCart, Truck, Wallet, Wifi, WifiOff, CheckCircle2, AlertTriangle, Info, RefreshCcw, Receipt,
+  Settings, ShoppingCart, Truck, Wallet, Wifi, WifiOff, NotebookPen, CheckCircle2, AlertTriangle, Info, RefreshCcw, Receipt,
 } from 'lucide-react'
 import { Avatar, Badge, cx } from '../components/ui'
 import { isForcedOffline, logout, setForcedOffline, useOnline, useStore, useToasts } from '../data/store'
@@ -13,6 +13,7 @@ const NAV = [
   { to: '/', label: 'Tableau de bord', icon: LayoutDashboard, end: true },
   { to: '/vente', label: 'Vendre', icon: ShoppingCart, accent: true },
   { to: '/ventes', label: 'Historique ventes', icon: Receipt },
+  { to: '/cahier', label: 'Cahier de caisse', icon: NotebookPen },
   { to: '/produits', label: 'Produits', icon: Package },
   { to: '/stock', label: 'Stock & lots', icon: Boxes },
   { to: '/achats', label: 'Achats & fournisseurs', icon: Truck },
@@ -134,7 +135,7 @@ export function Layout() {
 
         {/* Navigation mobile */}
         <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 grid grid-cols-5 pb-[env(safe-area-inset-bottom)]">
-          {[NAV[0], NAV[3], NAV[1], NAV[4], NAV[6]].map((n) => (
+          {[NAV[0], NAV[4], NAV[1], NAV[5], NAV[7]].map((n) => (
             <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => cx('flex flex-col items-center justify-center gap-0.5 h-16 text-[11px] font-medium', isActive ? 'text-primary' : 'text-slate-500')}>
               {n.accent
                 ? <span className="-mt-7 grid size-14 place-items-center rounded-2xl bg-gradient-to-br from-primary to-navy text-white shadow-lift ring-4 ring-white"><n.icon className="size-6" /></span>

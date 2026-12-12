@@ -66,7 +66,7 @@ export function Badge({ tone = 'neutral', children, dot, className }: { tone?: T
   )
 }
 
-export function Field({ label, hint, error, children, className }: { label: string; hint?: ReactNode; error?: string; children: ReactNode; className?: string }) {
+export function Field({ label, hint, error, children, className }: { label: ReactNode; hint?: ReactNode; error?: string; children: ReactNode; className?: string }) {
   return (
     <label className={cx('block', className)}>
       <span className="mb-1.5 block text-sm font-medium text-slate-700">{label}</span>

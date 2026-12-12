@@ -16,6 +16,7 @@ import { Restock } from './features/Restock'
 import { Reports } from './features/Reports'
 import { Attendance, Notifications } from './features/Misc'
 import { Admin } from './features/Admin'
+import { Journal } from './features/Journal'
 
 function Guard({ cap, children }: { cap: 'reports.view' | 'users.manage'; children: React.ReactNode }) {
   const can = useCan()
@@ -32,6 +33,7 @@ export default function App() {
           <Route index element={<Dashboard />} />
           <Route path="vente" element={<Pos />} />
           <Route path="ventes" element={<Sales />} />
+          <Route path="cahier" element={<Journal />} />
           <Route path="produits" element={<Products />} />
           <Route path="produits/:id" element={<ProductDetail />} />
           <Route path="stock" element={<Stock />} />

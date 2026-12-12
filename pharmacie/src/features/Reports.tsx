@@ -5,7 +5,7 @@ import { AreaChart, BarList, Donut } from '../components/charts'
 import { useStore } from '../data/store'
 import { MOVEMENT_LABEL, invoiceBalance } from '../data/services'
 import { productLabel, salesByDay, stockOf, stockValue } from '../data/selectors'
-import { todayISO, daysUntil } from '../domain/rules'
+import { dayOf, todayISO, daysUntil } from '../domain/rules'
 import { compactMoney, dateFr, dateTimeFr, money } from '../domain/format'
 import { downloadCsv } from '../utils/export'
 import { Banknote, Package, Percent, Receipt, TrendingDown, Wallet } from 'lucide-react'
@@ -22,7 +22,7 @@ export function Reports() {
 
   const d = useMemo(() => {
     const series = salesByDay(s, days, to)
-    const inRange = (iso: string) => iso.slice(0, 10) >= from && iso.slice(0, 10) <= to
+    const inRange = (iso: string) => dayOf(iso) >= from && dayOf(iso) <= to
     const sales = s.sales.filter((x) => inRange(x.createdAt))
     const ca = series.reduce((a, x) => a + x.total, 0)
     const margin = series.reduce((a, x) => a + x.margin, 0)

@@ -5,7 +5,7 @@ import { Badge, Button, Card, Confirm, Empty, Field, Input, Modal, PageHeader, S
 import { act, useStore } from '../data/store'
 import { customerReturn, reverseSale } from '../data/services'
 import { productLabel, useCan } from '../data/selectors'
-import { UNIT_LABEL, todayISO } from '../domain/rules'
+import { UNIT_LABEL, dayOf, todayISO } from '../domain/rules'
 import { dateTimeFr, money } from '../domain/format'
 import { ReceiptModal } from './Pos'
 
@@ -20,7 +20,7 @@ export function Sales() {
   const [reverse, setReverse] = useState({ open: false, reason: '' })
   const [ret, setRet] = useState({ open: false, productId: '', qty: '1', reason: '', restock: true })
 
-  const list = useMemo(() => s.sales.filter((x) => (!date || x.createdAt.slice(0, 10) === date) && (!user || x.createdBy === user)), [s.sales, date, user])
+  const list = useMemo(() => s.sales.filter((x) => (!date || dayOf(x.createdAt) === date) && (!user || x.createdBy === user)), [s.sales, date, user])
   const total = list.reduce((a, x) => a + x.total, 0)
   const name = (id: string) => s.users.find((u) => u.id === id)?.displayName ?? '—'
   const select = (id?: string) => setParams(id ? { id } : {})
@@ -53,6 +53,7 @@ export function Sales() {
                     {x.reversalOf && <Badge tone="danger">contre-op.</Badge>}
                     {x.exception && <Badge tone="violet">exception</Badge>}
                     {x.offline && <Badge tone="warning">hors ligne</Badge>}
+                    {x.source === 'journal' && <Badge tone="primary">cahier</Badge>}
                   </td>
                 </tr>
               ))}

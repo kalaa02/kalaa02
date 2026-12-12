@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import type { AppState, Product } from '../domain/types'
-import { isExpired, sellableQty, todayISO } from '../domain/rules'
+import { dayOf, isExpired, sellableQty, todayISO } from '../domain/rules'
 import { useStore } from './store'
 import { can as canFn } from './services'
 
@@ -67,7 +67,7 @@ export function salesByDay(s: AppState, days: number, endISO = todayISO()) {
     out.push({ date: d, total: 0, count: 0, margin: 0 })
   }
   for (const sale of s.sales) {
-    const k = idx.get(sale.createdAt.slice(0, 10))
+    const k = idx.get(dayOf(sale.createdAt))
     if (k === undefined) continue
     out[k].total += sale.total
     if (!sale.reversalOf) out[k].count++
@@ -77,7 +77,7 @@ export function salesByDay(s: AppState, days: number, endISO = todayISO()) {
     }
   }
   for (const r of s.customerReturns) {
-    const k = idx.get(r.createdAt.slice(0, 10))
+    const k = idx.get(dayOf(r.createdAt))
     if (k !== undefined) out[k].total -= r.amount
   }
   return out

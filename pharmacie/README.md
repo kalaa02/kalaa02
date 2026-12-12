@@ -35,6 +35,14 @@ Les données de démonstration sont **fictives** et peuvent être réinitialisé
 | Rapports | CA & marge, stock, dépenses, achats & dettes, registre des produits contrôlés — export CSV (Excel) |
 | Notifications, Présence, Administration | Lu / non lu / traité ; pointage ; utilisateurs, paramètres, journal d'audit, sauvegarde / restauration |
 
+## Factures fournisseurs : lecture et import
+
+- **Lire des factures** (Achats) : PDF (même de plusieurs pages et plusieurs factures) ou photos choisis dans le téléphone (fichiers, galerie, WhatsApp) ou pris avec l'appareil photo. La lecture est faite **sur l'appareil**, gratuitement (pdf.js pour les PDF texte, Tesseract pour les scans et photos). Chaque ligne est contrôlée par « quantité × prix = total ». Le lecteur se télécharge (~2 Mo) à la première utilisation.
+- **Importer** (Responsable) : fichier JSON `pharmaflow-invoices/1` de factures déjà transcrites. Crée les fournisseurs, les produits manquants (catégorie « À classer », **sans prix de vente**) et les factures **en brouillon**. Rien n'entre en stock avant la validation (RG-014) ; un ré-import ne crée pas de doublon.
+- Brouillon : remise globale (répartie au prorata sur le coût des lots), montant payé à la réception (enregistré comme paiement à la validation), lignes signalées « à vérifier », date de péremption applicable à toutes les lignes vides, saisie du prix de vente des nouveaux produits.
+- Un produit sans prix de vente ne peut pas être vendu ; un produit jamais reçu ne déclenche pas d'alerte de rupture.
+- **Administration → Sauvegarde → Démarrer avec les vraies données** efface la démo de l'appareil et repart d'une pharmacie vide.
+
 ## Architecture
 
 ```
