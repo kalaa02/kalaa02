@@ -12,6 +12,9 @@ export interface User {
   active: boolean
   authProvider: 'password' | 'google'
   createdAt: string
+  /** PBKDF2 (hex). Absent : le mot de passe sera choisi à la première connexion. */
+  passwordHash?: string
+  passwordSalt?: string
 }
 
 export interface ProductUnit {
