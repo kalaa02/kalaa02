@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, ClipboardCheck, EyeOff, Lock, Plus, ScanBarcode, CheckCircle2 } from 'lucide-react'
+import { ArrowLeft, ClipboardCheck, EyeOff, Lock, Plus, ScanBarcode, CheckCircle2, Trash2 } from 'lucide-react'
 import { Badge, Button, Card, Confirm, Empty, Field, Input, Modal, PageHeader, Progress, Select, Table, Tabs, cx } from '../components/ui'
 import { act, toast, useStore } from '../data/store'
-import { closeInventory, countInventory, startInventory } from '../data/services'
+import { closeInventory, countInventory, deleteInventory, startInventory } from '../data/services'
 import { productLabel, useCan } from '../data/selectors'
 import { describeQty, normalize } from '../domain/rules'
 import { dateFr, dateTimeFr } from '../domain/format'
@@ -13,28 +13,35 @@ export function Inventories() {
   const s = useStore((x) => x)
   const nav = useNavigate()
   const [open, setOpen] = useState(false)
+  const can = useCan()
+  const [del, setDel] = useState<InventorySession | null>(null)
+  const list = s.inventories.filter((x) => !x.deletedAt)
   return (
     <div>
       <PageHeader title="Inventaires" subtitle="Comptage manuel ou par scan · écarts justifiés avant clôture" icon={ClipboardCheck} actions={<Button icon={Plus} onClick={() => setOpen(true)}>Nouvel inventaire</Button>} />
-      {s.inventories.length === 0 ? <Card><Empty icon={ClipboardCheck} title="Aucun inventaire" text="Lancez une session par emplacement, catégorie ou sur tout le stock." action={<Button icon={Plus} onClick={() => setOpen(true)}>Démarrer</Button>} /></Card> : (
+      {list.length === 0 ? <Card><Empty icon={ClipboardCheck} title="Aucun inventaire" text="Lancez une session par emplacement, catégorie ou sur tout le stock." action={<Button icon={Plus} onClick={() => setOpen(true)}>Démarrer</Button>} /></Card> : (
         <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {s.inventories.map((inv) => {
+          {list.map((inv) => {
             const done = inv.items.filter((i) => i.countedQty !== null).length
             const gaps = inv.items.filter((i) => i.countedQty !== null && i.countedQty !== i.theoreticalQty).length
             return (
-              <button key={inv.id} onClick={() => nav(`/inventaires/${inv.id}`)} className="text-left rounded-2xl bg-white p-5 shadow-card ring-1 ring-slate-900/5 hover:shadow-lift transition">
+              <div key={inv.id} role="button" tabIndex={0} onClick={() => nav(`/inventaires/${inv.id}`)} onKeyDown={(e) => e.key === 'Enter' && nav(`/inventaires/${inv.id}`)} className="text-left rounded-2xl bg-white p-5 shadow-card ring-1 ring-slate-900/5 hover:shadow-lift transition cursor-pointer">
                 <div className="flex items-start justify-between gap-2">
                   <div><p className="font-semibold text-navy">{inv.name}</p><p className="text-xs text-slate-500">{dateTimeFr(inv.startedAt)} · {s.users.find((u) => u.id === inv.startedBy)?.displayName}</p></div>
-                  {inv.status === 'closed' ? <Badge tone="success"><Lock className="size-3" /> Clôturé</Badge> : <Badge tone="primary" dot>En cours</Badge>}
+                  <div className="flex items-center gap-1">
+                    {inv.status === 'closed' ? <Badge tone="success"><Lock className="size-3" /> Clôturé</Badge> : <Badge tone="primary" dot>En cours</Badge>}
+                    {can('inventory.close') && <Button size="sm" variant="ghost" title="Supprimer l'inventaire" aria-label={`Supprimer ${inv.name}`} onClick={(e) => { e.stopPropagation(); setDel(inv) }}><Trash2 className="size-4" /></Button>}
+                  </div>
                 </div>
                 <div className="mt-4"><div className="flex justify-between text-xs mb-1"><span className="text-slate-500">{done}/{inv.items.length} lignes comptées</span>{gaps > 0 && <span className="text-warning font-medium">{gaps} écart(s)</span>}</div><Progress value={(done / inv.items.length) * 100} tone={inv.status === 'closed' ? 'success' : 'primary'} /></div>
                 {inv.blind && <p className="mt-3 text-xs text-slate-500 flex items-center gap-1"><EyeOff className="size-3.5" /> Comptage aveugle</p>}
-              </button>
+              </div>
             )
           })}
         </div>
       )}
       {open && <NewInventory onClose={() => setOpen(false)} />}
+      {del && <DeleteInventory inv={del} onClose={() => setDel(null)} />}
     </div>
   )
 }
@@ -67,7 +74,7 @@ export function InventorySessionPage() {
   const { id } = useParams()
   const s = useStore((x) => x)
   const can = useCan()
-  const inv = s.inventories.find((x) => x.id === id)
+  const inv = s.inventories.find((x) => x.id === id && !x.deletedAt)
   const [scan, setScan] = useState('')
   const [filter, setFilter] = useState<'all' | 'todo' | 'gaps'>('all')
   const [confirm, setConfirm] = useState(false)
@@ -139,5 +146,26 @@ export function InventorySessionPage() {
         text={`${gaps.length} écart(s) généreront des mouvements d'ajustement. L'inventaire ne pourra plus être modifié.`}
         onConfirm={() => { act((d, c) => closeInventory(d, c, inv.id), { success: 'Inventaire clôturé.' }); setConfirm(false) }} />
     </div>
+  )
+}
+
+function DeleteInventory({ inv, onClose }: { inv: InventorySession; onClose: () => void }) {
+  const s = useStore((x) => x)
+  const moves = s.movements.filter((m) => m.sourceType === 'inventory' && m.sourceId === inv.id && m.type === 'inventory_adjustment')
+  const [revert, setRevert] = useState(true)
+  const go = () => {
+    const n = act((d, c) => deleteInventory(d, c, inv.id, { revert: inv.status === 'closed' && moves.length > 0 && revert }), { success: 'Inventaire supprimé.' })
+    if (n !== undefined) onClose()
+  }
+  return (
+    <Confirm open onClose={onClose} onConfirm={go} danger confirmLabel="Supprimer" title={`Supprimer « ${inv.name} » ?`}
+      text={inv.status === 'open' ? 'Le comptage en cours sera abandonné. Le stock ne change pas.' : moves.length ? `Cet inventaire clôturé a corrigé le stock de ${moves.length} lot(s).` : 'Cet inventaire clôturé n’a modifié aucun stock.'}>
+      {inv.status === 'closed' && moves.length > 0 && (
+        <div className="space-y-2">
+          <label className="flex items-start gap-2 text-sm"><input type="radio" className="mt-1 accent-primary" checked={revert} onChange={() => setRevert(true)} /> <span><b>Annuler aussi ses corrections de stock</b><br /><span className="text-xs text-slate-500">Le stock revient à ce qu’il était avant la clôture (mouvements inverses tracés).</span></span></label>
+          <label className="flex items-start gap-2 text-sm"><input type="radio" className="mt-1 accent-primary" checked={!revert} onChange={() => setRevert(false)} /> <span><b>Garder le stock tel quel</b><br /><span className="text-xs text-slate-500">Seule la fiche d’inventaire disparaît de la liste.</span></span></label>
+        </div>
+      )}
+    </Confirm>
   )
 }

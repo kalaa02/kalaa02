@@ -254,6 +254,9 @@ export interface InventorySession {
   startedBy: string
   closedAt?: string
   closedBy?: string
+  /** supprimé (masqué ; jamais effacé pour la synchronisation) */
+  deletedAt?: string
+  deletedBy?: string
 }
 
 export type NotificationType = 'out_of_stock' | 'low_stock' | 'expiry' | 'expired' | 'debt' | 'anomaly'

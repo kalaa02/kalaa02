@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { BarChart3, Download, Lock, Printer } from 'lucide-react'
-import { Badge, Button, Card, CardHeader, Input, PageHeader, Stat, Table, Tabs } from '../components/ui'
+import { Badge, Button, Card, CardHeader, Input, PageHeader, Select, Stat, Table, Tabs } from '../components/ui'
 import { AreaChart, BarList, Donut } from '../components/charts'
 import { useStore } from '../data/store'
 import { MOVEMENT_LABEL, invoiceBalance } from '../data/services'
@@ -8,13 +8,25 @@ import { productLabel, salesByDay, stockOf, stockValue } from '../data/selectors
 import { dayOf, todayISO, daysUntil } from '../domain/rules'
 import { compactMoney, dateFr, dateTimeFr, money } from '../domain/format'
 import { downloadCsv } from '../utils/export'
+import { ProfitReport } from './ProfitReport'
 import { Banknote, Package, Percent, Receipt, TrendingDown, Wallet } from 'lucide-react'
 
-type R = 'ca' | 'stock' | 'depenses' | 'achats' | 'controles'
+const ago = (n: number) => todayISO(new Date(Date.now() - n * 86400000))
+const PRESETS: { label: string; range: () => [string, string] }[] = [
+  { label: "Aujourd'hui", range: () => [todayISO(), todayISO()] },
+  { label: '7 derniers jours', range: () => [ago(6), todayISO()] },
+  { label: '30 derniers jours', range: () => [ago(29), todayISO()] },
+  { label: 'Ce mois-ci', range: () => [todayISO().slice(0, 8) + '01', todayISO()] },
+  { label: 'Mois dernier', range: () => { const d = new Date(); const a = new Date(d.getFullYear(), d.getMonth() - 1, 1, 12); const b = new Date(d.getFullYear(), d.getMonth(), 0, 12); return [todayISO(a), todayISO(b)] } },
+  { label: '3 derniers mois', range: () => [ago(89), todayISO()] },
+  { label: 'Cette année', range: () => [todayISO().slice(0, 4) + '-01-01', todayISO()] },
+]
+
+type R = 'benefices' | 'ca' | 'stock' | 'depenses' | 'achats' | 'controles'
 
 export function Reports() {
   const s = useStore((x) => x)
-  const [tab, setTab] = useState<R>('ca')
+  const [tab, setTab] = useState<R>('benefices')
   const [from, setFrom] = useState(todayISO(new Date(Date.now() - 29 * 86400000)))
   const [to, setTo] = useState(todayISO())
   const days = Math.max(1, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1)
@@ -55,10 +67,14 @@ export function Reports() {
   return (
     <div>
       <PageHeader title="Rapports" subtitle={`Période du ${dateFr(from)} au ${dateFr(to)} · généré le ${dateTimeFr(new Date().toISOString())}`} icon={BarChart3}
-        actions={<><Button variant="secondary" icon={Printer} onClick={() => window.print()}>Imprimer</Button><Button icon={Download} onClick={exportCurrent}>Export Excel (CSV)</Button></>} />
+        actions={<><Button variant="secondary" icon={Printer} onClick={() => window.print()}>Imprimer</Button>{tab !== 'benefices' && <Button icon={Download} onClick={exportCurrent}>Export Excel (CSV)</Button>}</>} />
       <div className="flex flex-wrap items-center gap-3 mb-6">
-        <Tabs value={tab} onChange={setTab} items={[{ value: 'ca', label: "Chiffre d'affaires" }, { value: 'stock', label: 'Stock' }, { value: 'depenses', label: 'Dépenses' }, { value: 'achats', label: 'Achats & dettes' }, { value: 'controles', label: 'Produits contrôlés' }]} />
-        <div className="flex items-center gap-2 ml-auto">
+        <Tabs value={tab} onChange={setTab} items={[{ value: 'benefices', label: 'Bénéfices' }, { value: 'ca', label: "Chiffre d'affaires" }, { value: 'stock', label: 'Stock' }, { value: 'depenses', label: 'Dépenses' }, { value: 'achats', label: 'Achats & dettes' }, { value: 'controles', label: 'Produits contrôlés' }]} />
+        <div className="flex flex-wrap items-center gap-2 ml-auto">
+          <Select aria-label="Période" value="" onChange={(e) => { const [f, t2] = PRESETS[Number(e.target.value)].range(); setFrom(f); setTo(t2) }} className="!w-auto">
+            <option value="" disabled>Période…</option>
+            {PRESETS.map((p, i) => <option key={p.label} value={i}>{p.label}</option>)}
+          </Select>
           <Input type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} className="!w-auto" />
           <span className="text-slate-400">→</span>
           <Input type="date" value={to} min={from} max={todayISO()} onChange={(e) => setTo(e.target.value)} className="!w-auto" />
@@ -66,6 +82,7 @@ export function Reports() {
       </div>
 
       <div className="print-area space-y-6">
+        {tab === 'benefices' && <ProfitReport from={from} to={to} meta={meta} />}
         {tab === 'ca' && <>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <Stat label="Chiffre d'affaires" value={compactMoney(d.ca)} icon={Banknote} />

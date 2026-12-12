@@ -746,7 +746,7 @@ export function countInventory(s: AppState, ctx: Ctx, invId: string, idx: number
 
 export function closeInventory(s: AppState, ctx: Ctx, invId: string) {
   authorize(s, ctx, 'inventory.close')
-  const inv = s.inventories.find((x) => x.id === invId)
+  const inv = s.inventories.find((x) => x.id === invId && !x.deletedAt)
   if (!inv) throw new DomainError('NOT_FOUND', 'Inventaire introuvable.')
   if (inv.status === 'closed') throw new DomainError('INVENTORY_CLOSED', 'Inventaire déjà clôturé.')
   if (inv.items.some((i) => i.countedQty === null)) throw new DomainError('VALIDATION_ERROR', 'Toutes les lignes doivent être comptées.')
@@ -763,6 +763,40 @@ export function closeInventory(s: AppState, ctx: Ctx, invId: string) {
   inv.closedAt = ctx.now
   inv.closedBy = ctx.actor.id
   audit(s, ctx, 'inventory.close', 'inventory', inv.id, { gaps: gaps.length })
+}
+
+/**
+ * Supprime un inventaire (en cours ou clôturé). Pour un inventaire clôturé, `revert` annule aussi
+ * les corrections de stock qu'il avait appliquées (mouvements inverses, tracés).
+ */
+export function deleteInventory(s: AppState, ctx: Ctx, invId: string, opts: { revert: boolean }) {
+  authorize(s, ctx, 'inventory.close')
+  const inv = s.inventories.find((x) => x.id === invId && !x.deletedAt)
+  if (!inv) throw new DomainError('NOT_FOUND', 'Inventaire introuvable.')
+  let reverted = 0
+  if (inv.status === 'closed' && opts.revert) {
+    const moves = s.movements.filter((m) => m.sourceType === 'inventory' && m.sourceId === inv.id && m.type === 'inventory_adjustment')
+    // Vérifier d'abord que tout peut être annulé (sinon rien n'est fait).
+    const need = new Map<string, number>()
+    for (const m of moves) { const k = m.lotId + '|' + m.locationId; need.set(k, (need.get(k) ?? 0) - m.quantityDeltaBase) }
+    for (const [k, delta] of need) {
+      const [lotId, locationId] = k.split('|')
+      const bal = s.balances.find((b) => b.lotId === lotId && b.locationId === locationId)?.quantityBase ?? 0
+      if (bal + delta < 0) {
+        const lot = s.lots.find((l) => l.id === lotId)
+        const name = s.products.find((p) => p.id === lot?.productId)?.name ?? '?'
+        throw new DomainError('STOCK_INSUFFICIENT', `Impossible d'annuler la correction de « ${name} » : ce stock a déjà été vendu. Supprimez sans annuler les corrections.`)
+      }
+    }
+    for (const m of moves) {
+      move(s, ctx, { productId: m.productId, lotId: m.lotId, locationId: m.locationId, type: 'inventory_adjustment', quantityDeltaBase: -m.quantityDeltaBase, reason: `Annulation de l'inventaire « ${inv.name} »`, sourceType: 'inventory_cancel', sourceId: inv.id })
+      reverted++
+    }
+  }
+  inv.deletedAt = ctx.now
+  inv.deletedBy = ctx.actor.id
+  audit(s, ctx, 'inventory.delete', 'inventory', inv.id, { name: inv.name, status: inv.status, reverted })
+  return reverted
 }
 
 // ---------- Notifications ----------

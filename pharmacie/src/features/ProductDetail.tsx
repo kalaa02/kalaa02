@@ -6,6 +6,8 @@ import { AreaChart } from '../components/charts'
 import { act, useStore } from '../data/store'
 import { MOVEMENT_LABEL, adjustStock, supplierReturn, toggleProduct, transferStock, updateLotInfo } from '../data/services'
 import { productLabel, soldQty, stockOf, useCan } from '../data/selectors'
+import { profitReport } from '../domain/profit'
+import { todayISO } from '../domain/rules'
 import { unitTitle, daysUntil, describeQty, isExpired, unitPrice } from '../domain/rules'
 import { dateFr, dateTimeFr, money, relativeDays } from '../domain/format'
 import { ProductForm } from './Products'
@@ -38,6 +40,7 @@ export function ProductDetail() {
     return out
   }, [s.sales, p])
 
+  const profit30 = useMemo(() => (p ? profitReport(s, todayISO(new Date(Date.now() - 29 * 86400000)), todayISO()).products.find((x) => x.productId === p.id) : undefined), [s, p])
   if (!p) return <Empty icon={Boxes} title="Produit introuvable" action={<Link to="/produits"><Button variant="secondary">Retour</Button></Link>} />
   const st = stockOf(s, p.id)
   const cat = s.categories.find((c) => c.id === p.categoryId)
@@ -80,7 +83,7 @@ export function ProductDetail() {
               ['Seuil', `${p.threshold} u.`, describeQty(p, p.threshold), 'text-navy'],
               ['Prix de vente', money(unitPrice(p, (p.units.find((u) => u.isDefaultSaleUnit) ?? p.units[0]).unitType)), p.units.map((u) => `${unitTitle(p, u.unitType)} ${money(unitPrice(p, u.unitType))}`).join(' · '), 'text-navy'],
               ['Vendu 30 j', `${sold30} u.`, `${(sold30 / 30).toFixed(1)} u./jour`, 'text-primary'],
-              ['Marge', margin === null ? '—' : `${margin.toFixed(0)} %`, lastCost ? `coût ${money(lastCost)}/u.` : '', 'text-navy'],
+              ['Bénéfice 30 j', money(profit30?.profit ?? 0), `${margin === null ? '' : `marge ${margin.toFixed(0)} % · `}${lastCost ? `coût ${money(lastCost)}/u.` : 'coût inconnu'}`, (profit30?.profit ?? 0) < 0 ? 'text-danger' : 'text-success'],
             ].map(([l, v, sub, c]) => (
               <div key={l} className="rounded-2xl bg-white/80 ring-1 ring-slate-900/5 p-4">
                 <p className="text-xs text-slate-500">{l}</p>

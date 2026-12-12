@@ -119,3 +119,62 @@ export function Sparkline({ values, color = '#16697A' }: { values: number[]; col
   const pts = values.map((v, i) => `${(i / Math.max(1, values.length - 1)) * 100},${30 - (v / max) * 28}`).join(' ')
   return <svg viewBox="0 0 100 32" className="w-24 h-8" preserveAspectRatio="none"><polyline points={pts} fill="none" stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke" /></svg>
 }
+
+/** Barres (chiffre d'affaires) + courbe (bénéfice), avec infobulle. */
+export function ComboChart({ data, height = 260, format = compactMoney }:
+  { data: { label: string; bar: number; line: number; sub?: string }[]; height?: number; format?: (n: number) => string }) {
+  const [hover, setHover] = useState<number | null>(null)
+  const box = useRef<HTMLDivElement>(null)
+  const [W, setW] = useState(640)
+  useEffect(() => {
+    if (!box.current) return
+    const ro = new ResizeObserver(([e]) => setW(Math.max(200, Math.round(e.contentRect.width))))
+    ro.observe(box.current)
+    return () => ro.disconnect()
+  }, [])
+  const H = height, P = { l: 44, r: 8, t: 14, b: 26 }
+  const hi = Math.max(1, ...data.map((d) => Math.max(d.bar, d.line))) * 1.1
+  const lo = Math.min(0, ...data.map((d) => d.line)) * 1.1
+  const n = Math.max(1, data.length)
+  const slot = (W - P.l - P.r) / n
+  const cx = (i: number) => P.l + slot * (i + 0.5)
+  const y = (v: number) => P.t + ((hi - v) / (hi - lo)) * (H - P.t - P.b)
+  const bw = Math.max(2, Math.min(36, slot * 0.62))
+  const line = data.map((d, i) => `${i ? 'L' : 'M'}${cx(i)},${y(d.line)}`).join(' ')
+  const step = Math.ceil(n / Math.max(2, Math.floor(W / 70)))
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((g) => lo + (hi - lo) * g)
+  return (
+    <div className="relative" ref={box}>
+      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} className="block w-full" onMouseLeave={() => setHover(null)} role="img" aria-label="Chiffre d'affaires et bénéfice">
+        {ticks.map((v) => (
+          <g key={v}>
+            <line x1={P.l} x2={W - P.r} y1={y(v)} y2={y(v)} stroke={Math.abs(v) < 1e-9 ? '#CBD5E1' : '#E2E8F0'} strokeDasharray={Math.abs(v) < 1e-9 ? '' : '3 4'} />
+            <text x={P.l - 6} y={y(v) + 4} textAnchor="end" fontSize="10" fill="#94A3B8">{compactMoney(v).replace(' FC', '')}</text>
+          </g>
+        ))}
+        {data.map((d, i) => (
+          <g key={i}>
+            <rect x={cx(i) - bw / 2} y={y(Math.max(0, d.bar))} width={bw} height={Math.abs(y(0) - y(d.bar))} rx={Math.min(4, bw / 3)} fill="#16697A" fillOpacity={hover === i ? 0.95 : 0.7} />
+            <rect x={P.l + slot * i} y={0} width={slot} height={H} fill="transparent" onMouseEnter={() => setHover(i)} onTouchStart={() => setHover(i)} />
+            {i % step === 0 && <text x={cx(i)} y={H - 6} textAnchor="middle" fontSize="11" fill="#94A3B8">{d.label}</text>}
+          </g>
+        ))}
+        <path d={line} fill="none" stroke="#D97706" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" pointerEvents="none" />
+        {data.map((d, i) => <circle key={i} cx={cx(i)} cy={y(d.line)} r={hover === i ? 5 : n > 40 ? 0 : 3} fill="white" stroke="#D97706" strokeWidth="2" pointerEvents="none" />)}
+      </svg>
+      <div className="flex gap-4 px-2 text-xs text-slate-500">
+        <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-[#16697A]/70" /> Chiffre d'affaires</span>
+        <span className="flex items-center gap-1.5"><span className="h-0.5 w-4 bg-[#D97706]" /> Bénéfice</span>
+      </div>
+      {hover !== null && data[hover] && (
+        <div className="pointer-events-none absolute top-0 rounded-lg bg-navy px-2.5 py-1.5 text-xs text-white shadow-lg"
+          style={{ left: `${(cx(hover) / W) * 100}%`, transform: `translateX(${hover > n / 2 ? '-105%' : '5%'})` }}>
+          <div className="font-semibold">{data[hover].label}</div>
+          <div className="tabular">CA : {format(data[hover].bar)}</div>
+          <div className="tabular text-amber-300">Bénéfice : {format(data[hover].line)}</div>
+          {data[hover].sub && <div className="opacity-70">{data[hover].sub}</div>}
+        </div>
+      )}
+    </div>
+  )
+}
