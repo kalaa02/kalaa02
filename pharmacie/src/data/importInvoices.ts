@@ -72,7 +72,7 @@ export function importInvoices(s: AppState, ctx: Ctx, f: ImportFile, locationId:
   if (ctx.actor.role !== 'manager') throw new DomainError('FORBIDDEN', 'Seul le Responsable peut importer des factures.')
   let created = 0, skipped = 0, products = 0, suppliers = 0
   const ids: string[] = []
-  let catId = s.categories.find((c) => c.name === 'À classer')?.id
+  let catId = s.categories.find((c) => c.name === 'À classer' && !c.archived)?.id
   for (const inv of f.invoices) {
     let sup = s.suppliers.find((x) => keyOf(x.name) === keyOf(inv.supplier))
     if (!sup) {

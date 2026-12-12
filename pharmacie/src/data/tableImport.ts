@@ -342,9 +342,10 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
   if (kind === 'products') {
     const catByName = (n: string) => {
       const k = normalize(n)
-      if (!k) return s.categories.find((c) => c.name === 'À classer')?.id ?? s.categories[0].id
+      if (!k) return s.categories.find((c) => c.name === 'À classer' && !c.archived)?.id ?? s.categories.find((c) => !c.archived)?.id ?? s.categories[0].id
       let c = s.categories.find((x) => normalize(x.name) === k) ?? s.categories.find((x) => similarity(normalize(x.name), k) > 0.8)
       if (!c) { c = { id: uid('cat_'), name: n.trim(), color: '#64748B' }; s.categories.push(c) }
+      if (c.archived) c.archived = false
       return c.id
     }
     for (const r of rs) {

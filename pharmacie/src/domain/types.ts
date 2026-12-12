@@ -43,7 +43,18 @@ export interface Product {
   updatedAt: string
 }
 
-export interface Category { id: string; name: string; color: string }
+export interface Category { id: string; name: string; color: string; /** masquée (les catégories ne sont jamais effacées) */ archived?: boolean }
+
+/** Conditionnement type, réutilisable à la création d'un produit. */
+export interface PackagingPreset {
+  id: string
+  name: string
+  kind: 'boxBlister' | 'boxUnits' | 'single'
+  blisters?: number
+  perBlister?: number
+  perBox?: number
+  single?: UnitType
+}
 
 export interface Location { id: string; name: string; type: 'counter' | 'storage' | 'depot'; active: boolean }
 
@@ -288,6 +299,10 @@ export interface Settings {
   operatorCanSeeReports: boolean
   defaultSaleLocationId: string
   forecastDays: number
+  /** Formes proposées (Comprimé, Sirop…). Absent : liste par défaut. */
+  forms?: string[]
+  /** Conditionnements ajoutés par la pharmacie */
+  packagings?: PackagingPreset[]
 }
 
 /** Synchronisation en ligne (Firebase) — propre à l'appareil, jamais envoyé. */

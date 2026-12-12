@@ -3,6 +3,8 @@ import type { Lot, Product, StockBalance, UnitType, SaleAllocation } from './typ
 
 export const UNIT_LABEL: Record<UnitType, string> = { box: 'Boîte', blister: 'Plaquette', unit: 'Unité' }
 export const EXPENSE_CATEGORIES = ['Transport', 'Électricité / générateur', 'Loyer', 'Fournitures', 'Salaires & primes', 'Entretien', 'Communication', 'Taxes & frais', 'Divers']
+export const DEFAULT_FORMS = ['Comprimé', 'Gélule', 'Sirop', 'Injectable', 'Crème / pommade', 'Suppositoire', 'Ovule', 'Gouttes', 'Sachet / poudre', 'Solution', 'Article']
+export const CATEGORY_COLORS = ['#16697A', '#7C3AED', '#DB2777', '#D97706', '#2D6A4F', '#B91C1C', '#0284C7', '#64748B', '#9333EA', '#0F766E']
 export const UNIT_LABEL_PLURAL: Record<UnitType, string> = { box: 'boîtes', blister: 'plaquettes', unit: 'unités' }
 
 export type ErrorCode =

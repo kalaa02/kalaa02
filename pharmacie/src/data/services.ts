@@ -1,7 +1,7 @@
 // Services métier — fonctions qui mutent un brouillon d'état de manière atomique.
 // Si une fonction lève une DomainError, le brouillon est abandonné (aucune écriture partielle).
 import type {
-  AppState, Invoice, InvoiceLine, InventorySession, MovementType, Product, ProductUnit, Role, Sale, SaleItem,
+  AppState, Category, Invoice, InvoiceLine, InventorySession, MovementType, PackagingPreset, Product, ProductUnit, Role, Sale, SaleItem,
   StockMovement, UnitType, User,
 } from '../domain/types'
 import { DomainError, UNIT_LABEL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice } from '../domain/rules'
@@ -164,6 +164,106 @@ export function addOpeningStock(s: AppState, ctx: Ctx, a: { productId: string; q
   move(s, ctx, { productId: p.id, lotId: lot.id, locationId: a.locationId, type: 'adjustment', quantityDeltaBase: a.quantityBase, reason: 'Stock initial', sourceType: 'opening_stock', sourceId: lot.id })
   audit(s, ctx, 'stock.opening', 'lot', lot.id, { productId: p.id, quantityBase: a.quantityBase, expiryDate: a.expiryDate })
   return lot
+}
+
+/**
+ * Corrige le stock vendable d'un produit à un emplacement (quantité comptée en rayon).
+ * Baisse : retirée des lots qui périment le plus tôt. Hausse : ajoutée au lot indiqué par sa péremption
+ * (nouveau lot si besoin), sinon au lot valide qui périme le plus tard.
+ */
+export function setSellableStock(s: AppState, ctx: Ctx, a: {
+  productId: string; locationId: string; targetBase: number; reason: string; expiryDate?: string; purchasePriceBase?: number
+}): number {
+  authorize(s, ctx, 'stock.adjust')
+  const p = getProduct(s, a.productId)
+  if (!(a.targetBase >= 0) || !Number.isInteger(a.targetBase)) throw new DomainError('VALIDATION_ERROR', 'Quantité de stock invalide.')
+  if (!s.locations.some((l) => l.id === a.locationId)) throw new DomainError('NOT_FOUND', 'Emplacement introuvable.')
+  const today = todayISO(new Date(ctx.now))
+  const current = sellableQty(p.id, s.balances, s.lots, a.locationId, today)
+  const delta = a.targetBase - current
+  if (!delta) return 0
+  const reason = a.reason.trim() || 'Correction du stock vendable'
+  const valid = s.lots.filter((l) => l.productId === p.id && l.status === 'active' && !isExpired(l, today))
+  if (delta < 0) {
+    let left = -delta
+    for (const lot of [...valid].sort((x, y) => x.expiryDate.localeCompare(y.expiryDate))) {
+      const b = s.balances.find((x) => x.lotId === lot.id && x.locationId === a.locationId)
+      if (!b || b.quantityBase <= 0) continue
+      const take = Math.min(left, b.quantityBase)
+      move(s, ctx, { productId: p.id, lotId: lot.id, locationId: a.locationId, type: 'adjustment', quantityDeltaBase: -take, reason, sourceType: 'stock_correction', sourceId: p.id })
+      left -= take
+      if (!left) break
+    }
+  } else {
+    let lot = a.expiryDate ? valid.find((l) => l.expiryDate === a.expiryDate) : [...valid].sort((x, y) => y.expiryDate.localeCompare(x.expiryDate))[0]
+    if (!lot) {
+      if (!a.expiryDate || !/^\d{4}-\d{2}-\d{2}$/.test(a.expiryDate)) throw new DomainError('VALIDATION_ERROR', 'Indiquez la date de péremption du stock ajouté.')
+      if (a.expiryDate < today) throw new DomainError('VALIDATION_ERROR', 'Cette date de péremption est déjà passée.')
+      const cost = a.purchasePriceBase ?? s.lots.filter((l) => l.productId === p.id).sort((x, y) => y.createdAt.localeCompare(x.createdAt))[0]?.purchasePriceBase ?? 0
+      lot = { id: uid('lot_'), productId: p.id, expiryDate: a.expiryDate, purchasePriceBase: cost, status: 'active', createdAt: ctx.now }
+      s.lots.push(lot)
+    }
+    move(s, ctx, { productId: p.id, lotId: lot.id, locationId: a.locationId, type: 'adjustment', quantityDeltaBase: delta, reason, sourceType: 'stock_correction', sourceId: p.id })
+  }
+  audit(s, ctx, 'stock.correct', 'product', p.id, { locationId: a.locationId, from: current, to: a.targetBase, reason })
+  return delta
+}
+
+// ---------- Catalogue : catégories, formes, conditionnements ----------
+export function saveCategory(s: AppState, ctx: Ctx, input: { name: string; color: string }, id?: string): Category {
+  authorize(s, ctx, 'catalog.edit')
+  const name = input.name.trim()
+  if (!name) throw new DomainError('VALIDATION_ERROR', 'Le nom de la catégorie est obligatoire.')
+  const clash = s.categories.find((c) => c.id !== id && !c.archived && normalize(c.name) === normalize(name))
+  if (clash) throw new DomainError('DUPLICATE_SUSPECTED', `La catégorie « ${clash.name} » existe déjà.`)
+  if (id) {
+    const c = s.categories.find((x) => x.id === id)
+    if (!c) throw new DomainError('NOT_FOUND', 'Catégorie introuvable.')
+    Object.assign(c, { name, color: input.color })
+    audit(s, ctx, 'category.update', 'category', id, { name })
+    return c
+  }
+  const old = s.categories.find((c) => c.archived && normalize(c.name) === normalize(name))
+  if (old) { Object.assign(old, { archived: false, color: input.color }); audit(s, ctx, 'category.restore', 'category', old.id, { name }); return old }
+  const c: Category = { id: uid('cat_'), name, color: input.color }
+  s.categories.push(c)
+  audit(s, ctx, 'category.create', 'category', c.id, { name })
+  return c
+}
+
+/** Supprime une catégorie (masquée) après avoir déplacé ses produits. */
+export function removeCategory(s: AppState, ctx: Ctx, id: string, moveTo: string) {
+  authorize(s, ctx, 'catalog.edit')
+  const c = s.categories.find((x) => x.id === id)
+  const dest = s.categories.find((x) => x.id === moveTo && !x.archived)
+  if (!c) throw new DomainError('NOT_FOUND', 'Catégorie introuvable.')
+  if (!dest || dest.id === id) throw new DomainError('VALIDATION_ERROR', 'Choisissez la catégorie qui recevra ses produits.')
+  for (const p of s.products) if (p.categoryId === id) { p.categoryId = dest.id; p.updatedAt = ctx.now }
+  c.archived = true
+  audit(s, ctx, 'category.remove', 'category', id, { name: c.name, moveTo: dest.name })
+}
+
+export function saveCatalogLists(s: AppState, ctx: Ctx, a: { forms?: string[]; packagings?: PackagingPreset[]; renameForms?: Record<string, string> }) {
+  authorize(s, ctx, 'catalog.edit')
+  for (const [from, to] of Object.entries(a.renameForms ?? {})) {
+    if (!to.trim() || from === to.trim()) continue
+    for (const p of s.products) if (p.form === from) { p.form = to.trim(); p.updatedAt = ctx.now }
+  }
+  if (a.forms) {
+    const seen = new Set<string>()
+    const forms = a.forms.map((f) => f.trim()).filter((f) => f && !seen.has(normalize(f)) && seen.add(normalize(f)))
+    if (!forms.length) throw new DomainError('VALIDATION_ERROR', 'Gardez au moins une forme.')
+    s.settings.forms = forms
+  }
+  if (a.packagings) {
+    for (const k of a.packagings) {
+      if (!k.name.trim()) throw new DomainError('VALIDATION_ERROR', 'Chaque conditionnement doit avoir un nom.')
+      const nums = k.kind === 'boxBlister' ? [k.blisters, k.perBlister] : k.kind === 'boxUnits' ? [k.perBox] : []
+      if (nums.some((n) => !(Number.isInteger(n) && n! > 0))) throw new DomainError('VALIDATION_ERROR', `« ${k.name} » : les quantités doivent être des nombres entiers positifs.`)
+    }
+    s.settings.packagings = a.packagings.map((k) => ({ ...k, name: k.name.trim() }))
+  }
+  audit(s, ctx, 'catalog.lists', 'settings', 'app', { forms: a.forms?.length, packagings: a.packagings?.length })
 }
 
 /** Associe un code-barres scanné à un produit existant. */
