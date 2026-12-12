@@ -253,6 +253,8 @@ export function buildPreview(s: AppState, kind: TableKind, rows: Cell[][], heade
       const amount = parseAmount(v.amount), pu = parseAmount(v.unitPrice)
       row.amount = amount > 0 ? amount : pu > 0 && row.qty! > 0 ? Math.round(pu * row.qty! * 100) / 100 : undefined
       row.unitPrice = pu > 0 ? pu : amount > 0 && row.qty! > 0 ? Math.round((amount / row.qty!) * 10000) / 10000 : undefined
+      // Ligne gratuite (bonus fournisseur) : prix 0 écrit explicitement.
+      if (kind === 'invoices' && row.unitPrice === undefined && pu === 0 && !(amount > 0)) { row.unitPrice = 0; row.amount = 0; warn('Ligne gratuite (prix 0).') }
       if (amount > 0 && pu > 0 && Math.abs(pu * row.qty! - amount) > Math.max(1, amount * 0.01)) warn(`Quantité × prix (${Math.round(pu * row.qty!)}) ≠ montant (${amount}).`)
       if (kind === 'invoices') {
         if (!cellText(v.supplier)) err('Fournisseur manquant.')
@@ -340,9 +342,10 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
   if (kind === 'products') {
     const catByName = (n: string) => {
       const k = normalize(n)
-      if (!k) return s.categories.find((c) => c.name === 'À classer')?.id ?? s.categories[0].id
+      if (!k) return s.categories.find((c) => c.name === 'À classer' && !c.archived)?.id ?? s.categories.find((c) => !c.archived)?.id ?? s.categories[0].id
       let c = s.categories.find((x) => normalize(x.name) === k) ?? s.categories.find((x) => similarity(normalize(x.name), k) > 0.8)
       if (!c) { c = { id: uid('cat_'), name: n.trim(), color: '#64748B' }; s.categories.push(c) }
+      if (c.archived) c.archived = false
       return c.id
     }
     for (const r of rs) {

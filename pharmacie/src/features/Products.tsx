@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ProductForm } from './ProductForm'
-import { Download, FileSpreadsheet, Lock, Package, Plus, Search } from 'lucide-react'
+import { Download, FileSpreadsheet, Lock, Package, Plus, Search, Tags } from 'lucide-react'
+import { CatalogSettings } from './CatalogSettings'
 import { TableImport } from './TableImport'
 import { Badge, Button, Card, Empty, Input, PageHeader, Progress, Select, Table, Tabs } from '../components/ui'
 import { useStore } from '../data/store'
@@ -24,6 +25,7 @@ export function Products() {
   const [filter, setFilter] = useState<Filter>((params.get('filtre') as Filter) ?? 'all')
   const [editing, setEditing] = useState<Product | 'new' | null>(null)
   const [importing, setImporting] = useState(false)
+  const [catalog, setCatalog] = useState(false)
 
   const counts = useMemo(() => ({
     all: s.products.filter((p) => p.active).length,
@@ -53,6 +55,7 @@ export function Products() {
         actions={<>
           <Button variant="secondary" icon={Download} onClick={() => downloadCsv('catalogue', ['Produit', 'Dosage', 'Forme', 'Catégorie', 'Prix unité (FC)', 'Stock vendable', 'Seuil', 'Contrôlé', 'Codes-barres'],
             list.map((p) => [p.name, p.dosage, p.form, s.categories.find((c) => c.id === p.categoryId)?.name ?? '', p.salePriceBase, stock.get(p.id) ?? 0, p.threshold, p.controlled ? 'oui' : 'non', p.barcodes.join(' ')]))}>Exporter</Button>
+          {can('catalog.edit') && <Button variant="secondary" icon={Tags} onClick={() => setCatalog(true)}>Catégories & conditionnements</Button>}
           {can('catalog.edit') && <Button variant="secondary" icon={FileSpreadsheet} onClick={() => setImporting(true)}>Importer Excel</Button>}
           {can('catalog.edit') && <Button icon={Plus} onClick={() => setEditing('new')}>Nouveau produit</Button>}
         </>} />
@@ -72,7 +75,7 @@ export function Products() {
             </div>
             <Select value={cat} onChange={(e) => setCat(e.target.value)} className="!w-auto">
               <option value="">Catégories</option>
-              {s.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              {s.categories.filter((c) => !c.archived).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </Select>
           </div>
         </div>
@@ -107,6 +110,7 @@ export function Products() {
           </Table>
         )}
       </Card>
+      {catalog && <CatalogSettings onClose={() => setCatalog(false)} />}
       {importing && <TableImport kind="products" onClose={() => setImporting(false)} />}
       {editing && <ProductForm product={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} onSaved={(id) => nav(`/produits/${id}`)} />}
     </div>

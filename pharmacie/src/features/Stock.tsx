@@ -53,7 +53,7 @@ export function Stock() {
 
   return (
     <div>
-      <PageHeader title="Stock & lots" subtitle="Chaque quantité est rattachée à un produit, un lot et un emplacement" icon={Boxes}
+      <PageHeader title="Stock & lots" subtitle="Le détail physique : chaque lot (péremption, n° de lot) à chaque emplacement, périmés compris tant qu'ils ne sont pas archivés. La page Produits n'affiche que le total vendable." icon={Boxes}
         actions={<Button variant="secondary" icon={Download} onClick={() => downloadCsv('stock', ['Produit', 'Lot', 'Péremption', 'Emplacement', 'Quantité (u.)', 'Coût unitaire', 'Valeur'],
           rows.map(({ b, lot, p }) => [productLabel(p), lot.batchNumber ?? '', lot.expiryDate, s.locations.find((l) => l.id === b.locationId)?.name ?? '', b.quantityBase, lot.purchasePriceBase, b.quantityBase * lot.purchasePriceBase]))}>Exporter</Button>} />
 
@@ -96,7 +96,7 @@ export function Stock() {
               <tr key={b.lotId + b.locationId} className="hover:bg-slate-50">
                 <td className="px-4 py-2.5"><Link to={`/produits/${p.id}`} className="font-medium text-navy hover:text-primary">{productLabel(p)}</Link></td>
                 <td className="px-4 py-2.5 font-mono text-xs">{lot.batchNumber}</td>
-                <td className="px-4 py-2.5 whitespace-nowrap"><span className={cx(isExpired(lot) ? 'text-danger font-medium' : daysUntil(lot.expiryDate) <= s.settings.expiryAlertDays && 'text-warning font-medium')}>{dateFr(lot.expiryDate)}</span></td>
+                <td className="px-4 py-2.5 whitespace-nowrap"><span className={cx(isExpired(lot) ? 'text-danger font-medium' : daysUntil(lot.expiryDate) <= s.settings.expiryAlertDays && 'text-warning font-medium')}>{dateFr(lot.expiryDate)}</span>{isExpired(lot) && <Badge tone="danger">non vendable</Badge>}</td>
                 <td className="px-4 py-2.5 text-slate-600">{s.locations.find((l) => l.id === b.locationId)?.name}</td>
                 <td className="px-4 py-2.5 tabular"><b className="text-navy">{b.quantityBase}</b> <span className="text-xs text-slate-400">{describeQty(p, b.quantityBase)}</span></td>
                 <td className="px-4 py-2.5 tabular text-slate-600">{money(b.quantityBase * lot.purchasePriceBase)}</td>

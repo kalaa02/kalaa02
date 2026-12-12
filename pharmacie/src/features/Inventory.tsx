@@ -44,7 +44,7 @@ function NewInventory({ onClose }: { onClose: () => void }) {
   const nav = useNavigate()
   const [scope, setScope] = useState<InventorySession['scope']>('location')
   const [locationId, setLoc] = useState(s.locations[0].id)
-  const [categoryId, setCat] = useState(s.categories[0].id)
+  const [categoryId, setCat] = useState((s.categories.find((c) => !c.archived) ?? s.categories[0]).id)
   const [blind, setBlind] = useState(s.settings.blindCount)
   const name = scope === 'full' ? 'Inventaire complet' : scope === 'location' ? `Inventaire — ${s.locations.find((l) => l.id === locationId)?.name}` : `Inventaire — ${s.categories.find((c) => c.id === categoryId)?.name}`
   return (
@@ -55,7 +55,7 @@ function NewInventory({ onClose }: { onClose: () => void }) {
       <div className="space-y-4">
         <Tabs value={scope} onChange={setScope} items={[{ value: 'location', label: 'Emplacement' }, { value: 'category', label: 'Catégorie' }, { value: 'full', label: 'Complet' }]} />
         {scope === 'location' && <Field label="Emplacement"><Select value={locationId} onChange={(e) => setLoc(e.target.value)}>{s.locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</Select></Field>}
-        {scope === 'category' && <Field label="Catégorie"><Select value={categoryId} onChange={(e) => setCat(e.target.value)}>{s.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>}
+        {scope === 'category' && <Field label="Catégorie"><Select value={categoryId} onChange={(e) => setCat(e.target.value)}>{s.categories.filter((c) => !c.archived).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></Field>}
         <label className="flex items-start gap-3 rounded-xl ring-1 ring-slate-200 p-3"><input type="checkbox" checked={blind} onChange={(e) => setBlind(e.target.checked)} className="mt-0.5 size-4 accent-primary" />
           <span><span className="text-sm font-medium flex items-center gap-1.5"><EyeOff className="size-4" /> Comptage aveugle</span><span className="text-xs text-slate-500">Les quantités théoriques sont masquées aux opérateurs pendant le comptage.</span></span></label>
       </div>
