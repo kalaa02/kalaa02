@@ -116,3 +116,19 @@ describe('deux péremptions pour un même produit', () => {
     expect(sale.items[0].allocations[0].lotId).toBe(nl.id) // mars 2027 avant janvier 2028
   })
 })
+
+describe('remise à zéro des quantités sélectionnées', () => {
+  it('ne touche que les produits ou les lignes choisis', () => {
+    const { s, ctx, opCtx, a, b, loc } = setup()
+    S.addOpeningStock(s, ctx, { productId: b.id, locationId: loc, quantityBase: 7, expiryDate: '2027-02-28', purchasePriceBase: 290 })
+    expect(() => S.resetStock(s, opCtx, { productIds: [a.id], reason: 'Erreur import' })).toThrow()
+    expect(() => S.resetStock(s, ctx, { productIds: [a.id], reason: '' })).toThrow()
+    expect(S.resetStock(s, ctx, { productIds: [a.id], reason: 'Erreur import' })).toBe(30)
+    expect(sellableQty(a.id, s.balances, s.lots)).toBe(0)
+    expect(sellableQty(b.id, s.balances, s.lots)).toBe(27)
+    const lotB = s.lots.find((l) => l.productId === b.id && l.expiryDate === '2027-02-28')!
+    expect(S.resetStock(s, ctx, { lines: [{ lotId: lotB.id, locationId: loc }], reason: 'Lot cassé' })).toBe(7)
+    expect(sellableQty(b.id, s.balances, s.lots)).toBe(20)
+    expect(s.movements[0]).toMatchObject({ type: 'adjustment', sourceType: 'stock_reset', quantityDeltaBase: -7, reason: 'Lot cassé' })
+  })
+})

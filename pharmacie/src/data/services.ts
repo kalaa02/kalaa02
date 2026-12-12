@@ -245,6 +245,27 @@ export function setSellableStock(s: AppState, ctx: Ctx, a: {
   return delta
 }
 
+// Remise à zéro des quantités choisies : des produits entiers (tous lots, tous emplacements, périmés compris)
+// et/ou des lignes précises (lot × emplacement). Chaque sortie est un mouvement « Ajustement » traçable.
+export function resetStock(s: AppState, ctx: Ctx, a: { productIds?: string[]; lines?: { lotId: string; locationId: string }[]; reason: string }): number {
+  authorize(s, ctx, 'stock.adjust')
+  const reason = a.reason.trim()
+  if (reason.length < 3) throw new DomainError('VALIDATION_ERROR', 'Indiquez le motif de la remise à zéro.')
+  const products = new Set(a.productIds ?? [])
+  const lines = new Set((a.lines ?? []).map((l) => l.lotId + '|' + l.locationId))
+  if (!products.size && !lines.size) throw new DomainError('VALIDATION_ERROR', 'Aucune quantité sélectionnée.')
+  let removed = 0
+  const touched = new Set<string>()
+  for (const b of s.balances.filter((x) => x.quantityBase > 0 && (products.has(x.productId) || lines.has(x.lotId + '|' + x.locationId)))) {
+    const qty = b.quantityBase
+    move(s, ctx, { productId: b.productId, lotId: b.lotId, locationId: b.locationId, type: 'adjustment', quantityDeltaBase: -qty, reason, sourceType: 'stock_reset', sourceId: b.lotId })
+    removed += qty
+    touched.add(b.productId)
+  }
+  if (removed) audit(s, ctx, 'stock.reset', 'product', [...touched].join(','), { products: touched.size, removed, reason })
+  return removed
+}
+
 // ---------- Catalogue : catégories, formes, conditionnements ----------
 export function saveCategory(s: AppState, ctx: Ctx, input: { name: string; color: string }, id?: string): Category {
   authorize(s, ctx, 'catalog.edit')
