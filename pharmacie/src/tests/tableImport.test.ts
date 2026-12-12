@@ -100,6 +100,21 @@ describe('import de tableaux', () => {
     expect(s.suppliers).toHaveLength(2)
   })
 
+  it('factures : ligne gratuite (prix 0) acceptée, prix vide refusé', () => {
+    const { s, ctx, loc } = setup()
+    const { pv, res } = run(s, ctx, 'invoices', [
+      ['Fournisseur', 'N° facture', 'Date', 'Produit', 'Quantité', "Prix d'achat unitaire", 'Montant ligne'],
+      ['Sifa', '1', '09/12/2026', 'Cadimol', 3, 0, 0],
+      ['Sifa', '1', '09/12/2026', 'Panal', 1, 3335, 3335],
+      ['Sifa', '1', '09/12/2026', 'Sans prix', 1, '', ''],
+    ], loc)
+    expect(pv.map((r) => r.status)).toEqual(['warn', 'warn', 'error'])
+    res()
+    const inv = s.invoices[0]
+    expect(inv.lines).toHaveLength(2)
+    expect(inv.total).toBe(3335)
+  })
+
   it('ventes : une vente par jour, stock sorti, jours clôturés refusés', () => {
     const { s, ctx, loc } = setup()
     run(s, ctx, 'products', [['Produit', 'Prix de vente', 'Stock actuel', 'Péremption'], ['Doliprane', 1500, 20, '31/12/2030']], loc).res()
