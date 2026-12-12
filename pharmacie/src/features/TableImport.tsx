@@ -1,0 +1,232 @@
+import { useMemo, useState } from 'react'
+import { CheckCircle2, ClipboardPaste, Download, FileSpreadsheet, TriangleAlert, Upload, XCircle } from 'lucide-react'
+import { Badge, Button, Field, Modal, Select, Tabs, Textarea, cx } from '../components/ui'
+import { act, toast, useStore } from '../data/store'
+import { useCan } from '../data/selectors'
+import { KINDS, TEMPLATES, applyImport, autoMap, buildPreview, cellText, findHeaderRow, guessKind, type Cell, type ImportResult, type Mapping, type TableKind } from '../data/tableImport'
+import { downloadTemplate, parseDelimited, readTableFile, type Sheet } from '../utils/sheet'
+import { money } from '../domain/format'
+import { UNIT_LABEL } from '../domain/rules'
+
+/**
+ * Import d'un tableau (Excel, CSV ou copier-coller) : produits, ventes, factures, dépenses.
+ * Étapes : choisir le fichier → vérifier les colonnes et chaque ligne → importer.
+ */
+export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; onClose: () => void }) {
+  const s = useStore((x) => x)
+  const can = useCan()
+  const allowed = (Object.keys(KINDS) as TableKind[]).filter((k) =>
+    k === 'products' ? can('catalog.edit') : k === 'sales' ? can('sale.create') : k === 'invoices' ? can('users.manage') : can('expense.create'))
+  const [kind, setKind] = useState<TableKind>(allowed.includes(initialKind) ? initialKind : allowed[0])
+  const [sheets, setSheets] = useState<Sheet[] | null>(null)
+  const [sheetIdx, setSheetIdx] = useState(0)
+  const [fileName, setFileName] = useState('')
+  const [paste, setPaste] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [headerRow, setHeaderRow] = useState(0)
+  const [map, setMap] = useState<Mapping>({})
+  const [overrides, setOverrides] = useState<Record<number, string | null>>({})
+  const [excluded, setExcluded] = useState<Set<number>>(new Set())
+  const [locationId, setLocationId] = useState(s.settings.defaultSaleLocationId)
+  const [autoValidate, setAutoValidate] = useState(false)
+  const [result, setResult] = useState<ImportResult | null>(null)
+  const [filter, setFilter] = useState<'all' | 'problems'>('all')
+
+  const rows: Cell[][] = useMemo(() => sheets?.[sheetIdx]?.rows ?? [], [sheets, sheetIdx])
+  const def = KINDS[kind]
+
+  const prepare = (list: Sheet[], name: string, k = kind) => {
+    if (!list.length || !list[0].rows.length) { toast('Le tableau est vide.', 'danger'); return }
+    // Choisit la feuille et le type de tableau d'après les en-têtes
+    let idx = 0, kk = k
+    for (let i = 0; i < list.length; i++) {
+      const h = findHeaderRow(list[i].rows, k)
+      const g = guessKind(list[i].rows[h] ?? [], k)
+      if (g === k) { idx = i; kk = k; break }
+      if (i === 0 && g && allowed.includes(g)) kk = g
+    }
+    setSheets(list); setFileName(name); setSheetIdx(idx); setKind(kk)
+    remap(list[idx].rows, kk)
+  }
+  const remap = (rs: Cell[][], k: TableKind) => {
+    const h = findHeaderRow(rs, k)
+    setHeaderRow(h); setMap(autoMap(rs[h] ?? [], k)); setOverrides({}); setExcluded(new Set())
+  }
+
+  const onFile = async (f?: File) => {
+    if (!f) return
+    setBusy(true)
+    try { prepare(await readTableFile(f), f.name) } catch (e) { console.error(e); toast('Fichier illisible. Enregistrez-le en .xlsx ou .csv puis réessayez.', 'danger') }
+    setBusy(false)
+  }
+
+  const headers = rows[headerRow] ?? []
+  const colCount = Math.max(0, ...rows.slice(headerRow, headerRow + 50).map((r) => r.length))
+  const colName = (c: number) => cellText(headers[c]) || `Colonne ${String.fromCharCode(65 + (c % 26))}`
+  const missing = def.fields.filter((f) => f.required && map[f.key] === undefined)
+
+  const preview = useMemo(() => (sheets && !missing.length ? buildPreview(s, kind, rows, headerRow, map, { locationId, overrides, excluded }) : []),
+    [s, kind, rows, headerRow, map, locationId, overrides, excluded, sheets, missing.length])
+  const counts = { ok: preview.filter((r) => r.status === 'ok').length, warn: preview.filter((r) => r.status === 'warn').length, error: preview.filter((r) => r.status === 'error').length }
+  const selected = preview.filter((r) => r.include && r.status !== 'error')
+  const totalAmount = selected.reduce((a, r) => a + (r.amount ?? 0), 0)
+  const shown = (filter === 'problems' ? preview.filter((r) => r.status !== 'ok') : preview).slice(0, 300)
+
+  const doImport = () => {
+    const r = act((d, c) => applyImport(d, c, kind, preview, { locationId, autoValidate }), { success: 'Import terminé.' })
+    if (r) setResult(r)
+  }
+
+  const productCol = kind === 'sales' || kind === 'invoices' || kind === 'products'
+  const activeProducts = useMemo(() => s.products.filter((p) => p.active).sort((a, b) => a.name.localeCompare(b.name)), [s.products])
+
+  // ---------- Résultat ----------
+  if (result) return (
+    <Modal open onClose={onClose} title="Import terminé" footer={<Button onClick={onClose}>Fermer</Button>}>
+      <div className="flex flex-col items-center text-center gap-3 py-2">
+        <span className="grid size-14 place-items-center rounded-full bg-emerald-50 text-success"><CheckCircle2 className="size-7" /></span>
+        <p className="font-medium text-navy">{result.lines} ligne(s) importée(s)</p>
+        <ul className="text-sm text-slate-600 space-y-1">{result.detail.map((d, i) => <li key={i}>{d}</li>)}</ul>
+        {kind === 'invoices' && <p className="text-xs text-slate-500">Les brouillons sont dans Achats : complétez les dates de péremption et les prix de vente, puis validez pour entrer le stock.</p>}
+        {kind === 'products' && <p className="text-xs text-slate-500">Les produits sans prix affichent « Prix à définir » et ne peuvent pas être vendus.</p>}
+      </div>
+    </Modal>
+  )
+
+  // ---------- Choix du fichier ----------
+  if (!sheets) return (
+    <Modal open onClose={onClose} title="Importer un tableau" subtitle="Excel (.xlsx, .xls), LibreOffice (.ods), CSV, ou copier-coller depuis Excel" size="lg">
+      <div className="space-y-5">
+        <div>
+          <p className="mb-2 text-sm font-medium text-slate-700">Que contient le tableau ?</p>
+          <Tabs value={kind} onChange={setKind} items={allowed.map((k) => ({ value: k, label: KINDS[k].label }))} />
+          <p className="mt-2 text-sm text-slate-500">{def.text}</p>
+          <p className="mt-1 text-xs text-slate-500">Colonnes reconnues : {def.fields.map((f) => <span key={f.key} className={cx(f.required && 'font-semibold text-slate-700')}>{f.label}{f.required ? '*' : ''}</span>).reduce<React.ReactNode[]>((a, x, i) => (i ? [...a, ', ', x] : [x]), [])}. Les noms de colonnes peuvent être différents : vous pourrez les associer à l'étape suivante.</p>
+          <Button size="sm" variant="secondary" icon={Download} className="mt-3" onClick={() => downloadTemplate(`modele-${kind}.xlsx`, TEMPLATES[kind].headers, TEMPLATES[kind].rows)}>Télécharger un modèle Excel</Button>
+        </div>
+        <label className={cx('flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-200 py-8 cursor-pointer hover:border-primary hover:bg-primary-50/30 transition', busy && 'opacity-60')}>
+          <span className="grid size-12 place-items-center rounded-2xl bg-emerald-50 text-success"><FileSpreadsheet className="size-6" /></span>
+          <span className="font-medium text-navy">{busy ? 'Lecture…' : 'Choisir un fichier'}</span>
+          <span className="text-xs text-slate-500">.xlsx · .xls · .ods · .csv</span>
+          <input type="file" className="hidden" accept=".xlsx,.xls,.xlsm,.ods,.csv,.tsv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" onChange={(e) => { onFile(e.target.files?.[0]); e.target.value = '' }} />
+        </label>
+        <div>
+          <p className="mb-1.5 text-sm font-medium text-slate-700 flex items-center gap-1.5"><ClipboardPaste className="size-4" /> Ou collez les cellules copiées dans Excel</p>
+          <Textarea value={paste} onChange={(e) => setPaste(e.target.value)} rows={4} placeholder={TEMPLATES[kind].headers.join('\t') + '\n' + TEMPLATES[kind].rows[0].join('\t')} className="font-mono text-xs" />
+          <Button size="sm" className="mt-2" icon={Upload} disabled={!paste.trim()} onClick={() => prepare([{ name: 'Collé', rows: parseDelimited(paste) }], 'Texte collé')}>Utiliser ce texte</Button>
+        </div>
+      </div>
+    </Modal>
+  )
+
+  // ---------- Vérification ----------
+  return (
+    <Modal open onClose={onClose} size="xl" title={`Importer : ${def.label.toLowerCase()}`} subtitle={`${fileName}${sheets.length > 1 ? ` · feuille « ${sheets[sheetIdx].name} »` : ''} · ${Math.max(0, rows.length - headerRow - 1)} ligne(s)`}
+      footer={<>
+        <Button variant="secondary" onClick={() => { setSheets(null); setResult(null) }}>Changer de fichier</Button>
+        <Button onClick={doImport} disabled={!selected.length || missing.length > 0}>Importer {selected.length} ligne(s){totalAmount > 0 && kind !== 'products' ? ` · ${money(totalAmount)}` : ''}</Button>
+      </>}>
+      <div className="space-y-5">
+        <div className="flex flex-wrap gap-3 items-end">
+          <Field label="Type de tableau" className="w-56"><Select value={kind} onChange={(e) => { const k = e.target.value as TableKind; setKind(k); remap(rows, k) }}>{allowed.map((k) => <option key={k} value={k}>{KINDS[k].label}</option>)}</Select></Field>
+          {sheets.length > 1 && <Field label="Feuille" className="w-48"><Select value={sheetIdx} onChange={(e) => { const i = Number(e.target.value); setSheetIdx(i); remap(sheets[i].rows, kind) }}>{sheets.map((sh, i) => <option key={i} value={i}>{sh.name}</option>)}</Select></Field>}
+          <Field label="Ligne des titres" className="w-36"><Select value={headerRow} onChange={(e) => { const h = Number(e.target.value); setHeaderRow(h); setMap(autoMap(rows[h] ?? [], kind)) }}>{rows.slice(0, 15).map((_, i) => <option key={i} value={i}>Ligne {i + 1}</option>)}</Select></Field>
+          {(kind === 'sales' || kind === 'products' || kind === 'invoices') && s.locations.filter((l) => l.active).length > 1 && (
+            <Field label={kind === 'sales' ? 'Stock sorti de' : 'Stock entré dans'} className="w-48"><Select value={locationId} onChange={(e) => setLocationId(e.target.value)}>{s.locations.filter((l) => l.active).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</Select></Field>
+          )}
+        </div>
+
+        <div>
+          <p className="mb-2 text-sm font-medium text-slate-700">Colonnes</p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+            {def.fields.map((f) => (
+              <Field key={f.key} label={<span className={cx(f.required && map[f.key] === undefined && 'text-danger')}>{f.label}{f.required ? ' *' : ''}</span>}>
+                <Select value={map[f.key] ?? ''} onChange={(e) => setMap({ ...map, [f.key]: e.target.value === '' ? undefined : Number(e.target.value) })} className={cx('h-9 text-xs', map[f.key] !== undefined && 'ring-primary/40 bg-primary-50/40')}>
+                  <option value="">— aucune —</option>
+                  {Array.from({ length: colCount }, (_, c) => <option key={c} value={c}>{colName(c)}</option>)}
+                </Select>
+              </Field>
+            ))}
+          </div>
+          {missing.length > 0 && <p className="mt-2 text-sm text-danger">Choisissez la colonne : {missing.map((f) => f.label).join(', ')}.</p>}
+        </div>
+
+        {kind === 'invoices' && (
+          <label className="flex items-start gap-2 rounded-xl ring-1 ring-slate-200 p-3 text-sm">
+            <input type="checkbox" checked={autoValidate} onChange={(e) => setAutoValidate(e.target.checked)} className="mt-0.5 accent-primary" />
+            <span><b>Valider directement les factures complètes</b> (toutes les lignes ont une date de péremption) : le stock est mis à jour tout de suite. Sinon, les factures restent en brouillon à vérifier.</span>
+          </label>
+        )}
+
+        {!missing.length && (
+          <div>
+            <div className="flex flex-wrap items-center gap-2 mb-2">
+              <Badge tone="success" dot>{counts.ok} correcte(s)</Badge>
+              {counts.warn > 0 && <Badge tone="warning" dot>{counts.warn} à vérifier</Badge>}
+              {counts.error > 0 && <Badge tone="danger" dot>{counts.error} en erreur (non importée{counts.error > 1 ? 's' : ''})</Badge>}
+              <div className="ml-auto"><Tabs value={filter} onChange={setFilter} items={[{ value: 'all', label: 'Toutes' }, { value: 'problems', label: 'À vérifier', count: counts.warn + counts.error }]} /></div>
+            </div>
+            <div className="overflow-x-auto scrollbar-thin rounded-xl ring-1 ring-slate-200 max-h-[45vh]">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 text-slate-500 sticky top-0 z-10">
+                  <tr>
+                    <th className="px-2 py-2 w-8"></th><th className="px-2 py-2 text-left">Ligne</th>
+                    {kind === 'products' && <><th className="px-2 py-2 text-left">Produit</th><th className="px-2 py-2 text-right">Prix</th><th className="px-2 py-2 text-right">Stock</th></>}
+                    {kind === 'sales' && <><th className="px-2 py-2 text-left">Date</th><th className="px-2 py-2 text-left">Écrit</th><th className="px-2 py-2 text-left">Produit du catalogue</th><th className="px-2 py-2 text-right">Qté</th><th className="px-2 py-2 text-right">Montant</th></>}
+                    {kind === 'invoices' && <><th className="px-2 py-2 text-left">Facture</th><th className="px-2 py-2 text-left">Écrit</th><th className="px-2 py-2 text-left">Produit du catalogue</th><th className="px-2 py-2 text-right">Qté</th><th className="px-2 py-2 text-right">Prix achat</th><th className="px-2 py-2 text-left">Péremption</th></>}
+                    {kind === 'expenses' && <><th className="px-2 py-2 text-left">Date</th><th className="px-2 py-2 text-left">Motif</th><th className="px-2 py-2 text-left">Catégorie</th><th className="px-2 py-2 text-right">Montant</th></>}
+                    <th className="px-2 py-2 text-left">Contrôle</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {shown.map((r) => (
+                    <tr key={r.line} className={cx(!r.include && 'opacity-50', r.status === 'error' && 'bg-red-50/40', r.status === 'warn' && 'bg-amber-50/40')}>
+                      <td className="px-2 py-1.5"><input type="checkbox" checked={r.include} disabled={r.status === 'error'} className="accent-primary" aria-label="Importer cette ligne"
+                        onChange={() => setExcluded((x) => { const n = new Set(x); if (n.has(r.line)) n.delete(r.line); else n.add(r.line); return n })} /></td>
+                      <td className="px-2 py-1.5 text-slate-400 tabular">{r.line}</td>
+                      {kind === 'products' && <>
+                        <td className="px-2 py-1.5 font-medium text-navy">{cellText(r.v.name)} <span className="text-slate-400 font-normal">{cellText(r.v.dosage)}</span>{r.isNew ? <Badge tone="primary" className="ml-1">nouveau</Badge> : <Badge className="ml-1">mise à jour</Badge>}</td>
+                        <td className="px-2 py-1.5 text-right tabular">{r.unitPrice ? money(r.unitPrice) : '—'}{cellText(r.v.saleUnit) && <span className="text-slate-400"> /{cellText(r.v.saleUnit)}</span>}</td>
+                        <td className="px-2 py-1.5 text-right tabular">{r.qty ? `${r.qty} ${cellText(r.v.stockUnit)}` : '—'}</td>
+                      </>}
+                      {kind === 'expenses' && <>
+                        <td className="px-2 py-1.5 tabular">{r.date?.split('-').reverse().join('/') ?? cellText(r.v.date)}</td>
+                        <td className="px-2 py-1.5">{cellText(r.v.note)}</td><td className="px-2 py-1.5 text-slate-500">{cellText(r.v.category) || 'Divers'}</td>
+                        <td className="px-2 py-1.5 text-right tabular font-medium">{r.amount && r.amount > 0 ? money(r.amount) : cellText(r.v.amount)}</td>
+                      </>}
+                      {(kind === 'sales' || kind === 'invoices') && <>
+                        <td className="px-2 py-1.5 tabular whitespace-nowrap">{kind === 'sales' ? (r.date?.split('-').reverse().join('/') ?? cellText(r.v.date)) : <>{cellText(r.v.supplier)} <span className="text-slate-400">{cellText(r.v.number)}</span></>}</td>
+                        <td className="px-2 py-1.5 text-slate-500 max-w-40 truncate" title={cellText(r.v.name)}>{cellText(r.v.name)}</td>
+                        <td className="px-2 py-1 min-w-48">
+                          <Select value={r.isNew ? '__new' : r.productId ?? ''} className={cx('h-8 text-xs', !r.productId && !r.isNew && 'ring-red-300')}
+                            onChange={(e) => setOverrides({ ...overrides, [r.line]: e.target.value === '__new' ? null : e.target.value || undefined as never })}>
+                            {kind === 'invoices' ? <option value="__new">➕ Nouveau produit</option> : <option value="">— choisir —</option>}
+                            {activeProducts.map((p) => <option key={p.id} value={p.id}>{p.name} {p.dosage}</option>)}
+                          </Select>
+                        </td>
+                        <td className="px-2 py-1.5 text-right tabular">{r.qty}{r.unit ? ` ${UNIT_LABEL[r.unit].toLowerCase()}` : ''}</td>
+                        <td className="px-2 py-1.5 text-right tabular font-medium">{kind === 'sales' ? (r.amount ? money(r.amount) : '—') : r.unitPrice !== undefined ? money(r.unitPrice) : '—'}</td>
+                        {kind === 'invoices' && <td className="px-2 py-1.5 tabular">{r.expiry?.split('-').reverse().join('/') ?? '—'}</td>}
+                      </>}
+                      <td className="px-2 py-1.5 min-w-48">
+                        {r.status === 'ok' && !r.messages.length && <CheckCircle2 className="size-4 text-success" />}
+                        {r.messages.map((m, i) => (
+                          <p key={i} className={cx('flex items-start gap-1', r.status === 'error' ? 'text-danger' : r.status === 'warn' ? 'text-amber-700' : 'text-slate-500')}>
+                            {r.status === 'error' ? <XCircle className="size-3.5 shrink-0 mt-px" /> : r.status === 'warn' ? <TriangleAlert className="size-3.5 shrink-0 mt-px" /> : null}{m}
+                          </p>
+                        ))}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {preview.length === 0 && <p className="p-6 text-center text-sm text-slate-500">Aucune ligne de données sous la ligne des titres.</p>}
+            </div>
+            {preview.length > 300 && <p className="mt-1 text-xs text-slate-500">Seules les 300 premières lignes sont affichées ; toutes seront importées.</p>}
+            {productCol && kind === 'sales' && <p className="mt-2 text-xs text-slate-500">Une vente est créée par jour, au montant du tableau. Le stock est sorti automatiquement (premiers périmés, premiers sortis).</p>}
+          </div>
+        )}
+      </div>
+    </Modal>
+  )
+}

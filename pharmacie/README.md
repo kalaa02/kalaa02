@@ -43,6 +43,28 @@ Les données de démonstration sont **fictives** et peuvent être réinitialisé
 - Un produit sans prix de vente ne peut pas être vendu ; un produit jamais reçu ne déclenche pas d'alerte de rupture.
 - **Administration → Sauvegarde → Démarrer avec les vraies données** efface la démo de l'appareil et repart d'une pharmacie vide.
 
+## Ajouter des produits et vendre
+
+- **Nouveau produit** : seul le nom est obligatoire. On choisit le conditionnement (boîte de plaquettes, boîte d'unités, ou une seule unité), le prix pour l'unité de son choix (les autres prix sont calculés), le code-barres (caméra ou douchette) et, si besoin, le **stock déjà en rayon** (quantité, péremption, prix d'achat). Changer le conditionnement d'un produit qui a du stock (ex. reçu « à la boîte », vendu ensuite à la plaquette) convertit le stock, les lots et l'historique.
+- **À la caisse**, plusieurs façons d'ajouter un article :
+  - recherche par nom, avec quantité et unité : « 2 plq paracétamol », « doliprane x3 ». Une faute de frappe propose les produits proches ;
+  - douchette USB ou Bluetooth ;
+  - caméra en **scan continu** (un article après l'autre), photo du code, ou code tapé à la main. Le lecteur du navigateur est utilisé s'il existe, sinon le lecteur ZXing embarqué (hors ligne, iPhone compris) ;
+  - **dictée** (« deux plaquettes de paracétamol ») ; cette option demande Internet ;
+  - sans recherche, les produits les plus vendus s'affichent en premier.
+- **Code-barres inconnu** : le Responsable crée le produit avec ce code, ou associe le code à un produit existant.
+
+## Import de tableaux (Excel, CSV, copier-coller)
+
+Le bouton **Importer Excel** se trouve dans Produits, Historique des ventes, Achats (Responsable) et Dépenses & caisse. Formats acceptés : .xlsx, .xls, .ods, .csv, ou des cellules copiées dans Excel et collées dans l'application.
+
+- Les colonnes sont reconnues d'après leur titre (« Désignation », « Qté », « PU », « Date de péremption »…) et peuvent être réassociées à la main. Un **modèle Excel** est téléchargeable pour chaque type.
+- Avant tout enregistrement, un **aperçu** contrôle chaque ligne : dates, montants, produit retrouvé dans le catalogue (sélection possible), stock, jour déjà clôturé, doublons. Les lignes en erreur ne sont pas importées.
+- **Produits** : création ou mise à jour (même code-barres ou même nom), avec conditionnement, prix et stock initial.
+- **Ventes** : une vente par jour, au montant du tableau ; le stock sort en FEFO.
+- **Factures** : regroupées par fournisseur et numéro, elles arrivent en brouillon. Une option valide directement celles qui sont complètes.
+- **Dépenses** : la catégorie est reconnue, et une dépense déjà enregistrée n'est pas importée deux fois.
+
 ## Architecture
 
 ```

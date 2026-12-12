@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Banknote, CalendarClock, Check, FileText, FileUp, Phone, Plus, Sparkles, Trash2, Truck, Wand2, AlertTriangle, Mail, MapPin, StickyNote, Tag } from 'lucide-react'
+import { TableImport } from './TableImport'
+import { ArrowLeft, Banknote, CalendarClock, Check, FileSpreadsheet, FileText, FileUp, Phone, Plus, Sparkles, Trash2, Truck, Wand2, AlertTriangle, Mail, MapPin, StickyNote, Tag } from 'lucide-react'
 import { Badge, Button, Card, CardHeader, Empty, Field, Input, Modal, PageHeader, Progress, Select, Table, Tabs, cx } from '../components/ui'
 import { act, setRaw, useStore } from '../data/store'
 import { invoiceBalance, invoiceGross, invoicePaid, invoicePayStatus, registerPayment, saveInvoiceDraft, setSalePrice, validateInvoice, type InvoiceDraft } from '../data/services'
@@ -22,6 +23,7 @@ export function Purchasing() {
   const [supModal, setSupModal] = useState(false)
   const [reader, setReader] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [tableImport, setTableImport] = useState(false)
   const supName = (id: string) => s.suppliers.find((x) => x.id === id)?.name ?? '—'
   const debts = s.invoices.filter((i) => i.status === 'validated' && invoiceBalance(i) > 0)
   const totalDebt = debts.reduce((a, i) => a + invoiceBalance(i), 0)
@@ -31,7 +33,8 @@ export function Purchasing() {
       <PageHeader title="Achats & fournisseurs" subtitle="Factures, lots, paiements et dettes" icon={Truck}
         actions={<>
           {can('users.manage') && <Button variant="secondary" icon={Plus} onClick={() => setSupModal(true)}>Fournisseur</Button>}
-          {can('catalog.edit') && <Button variant="secondary" icon={FileUp} onClick={() => setImporting(true)}>Importer</Button>}
+          {can('users.manage') && <Button variant="secondary" icon={FileSpreadsheet} onClick={() => setTableImport(true)}>Importer Excel</Button>}
+          {can('catalog.edit') && <Button variant="secondary" icon={FileUp} onClick={() => setImporting(true)}>Importer JSON</Button>}
           <Button variant="secondary" icon={Wand2} className="ring-violet-200 text-violet-700" onClick={() => setReader(true)}>Lire des factures</Button>
           <Button icon={FileText} onClick={() => nav('/achats/nouvelle')}>Nouvelle facture</Button>
         </>} />
@@ -91,6 +94,7 @@ export function Purchasing() {
       {supModal && <SupplierModal onClose={() => setSupModal(false)} />}
       {reader && <ReaderModal onClose={() => setReader(false)} />}
       {importing && <ImportModal onClose={() => setImporting(false)} />}
+      {tableImport && <TableImport kind="invoices" onClose={() => setTableImport(false)} />}
     </div>
   )
 }

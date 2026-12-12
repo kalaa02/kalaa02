@@ -136,3 +136,32 @@ export function matchProduct(products: Product[], written: string): { product?: 
   }
   return best
 }
+
+const NUMBER_WORDS: Record<string, number> = {
+  un: 1, une: 1, deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6, sept: 7, huit: 8, neuf: 9, dix: 10,
+  onze: 11, douze: 12, quinze: 15, vingt: 20, trente: 30,
+}
+
+/**
+ * Recherche à la caisse avec quantité, tapée ou dictée :
+ * « 2 paracétamol », « paracetamol x3 », « deux plaquettes d'amoxi », « 3 bte doliprane ».
+ * Un nombre collé à un mot de dosage (« 500 mg ») reste dans la recherche.
+ */
+export function parseSaleQuery(q: string): { text: string; qty: number; unit?: UnitType } {
+  const words = q.trim().split(/\s+/).filter(Boolean)
+  let qty = 1, unit: UnitType | undefined
+  const rest: string[] = []
+  words.forEach((w0, i) => {
+    const w = w0.toLowerCase().replace(/^(d'|de)$/, '')
+    if (!w) return
+    const next = words[i + 1]?.toLowerCase() ?? ''
+    const isDose = /^(mg|g|ml|mcg|µg|ui|%)$/.test(next) || /^\d+(mg|g|ml|mcg|ui)$/.test(w)
+    const n = /^[x×*]\d{1,3}$/.test(w) ? Number(w.slice(1)) : /^\d{1,3}$/.test(w) && !isDose && rest.length === 0 && qty === 1 ? Number(w) : NUMBER_WORDS[w] && rest.length === 0 && qty === 1 ? NUMBER_WORDS[w] : NaN
+    if (n > 0 && !(i > 0 && /^\d/.test(w) && !/^[x×*]/.test(w) && rest.length > 0)) { qty = n; return }
+    const u = unitOf(w.replace(/s$/, '')) ?? unitOf(w)
+    if (u && !unit && (rest.length === 0 || qty > 1)) { unit = u; return }
+    if (/^(d|de|des)$/.test(w)) return
+    rest.push(w0.replace(/^d'/i, ''))
+  })
+  return { text: rest.join(' '), qty, unit }
+}

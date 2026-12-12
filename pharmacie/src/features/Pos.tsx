@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Camera, Minus, Plus, Printer, ScanBarcode, Search, Share2, ShieldAlert, ShoppingCart, Trash2, Check, WifiOff, X, Lock } from 'lucide-react'
-import { Badge, Button, Card, Empty, Field, Modal, Select, Textarea, cx } from '../components/ui'
+import { Camera, Minus, Mic, MicOff, Plus, Printer, ScanBarcode, Search, Share2, ShieldAlert, ShoppingCart, Trash2, Check, WifiOff, X, Lock, Link2, PackagePlus } from 'lucide-react'
+import { Badge, Button, Card, Empty, Field, Input, Modal, Select, Textarea, cx } from '../components/ui'
 import { CameraScanner } from '../components/CameraScanner'
 import { act, getState, toast, useOnline, useStore } from '../data/store'
-import { createSale, previewSale, type CartLine } from '../data/services'
+import { addBarcode, createSale, previewSale, type CartLine } from '../data/services'
+import { matchProduct, parseSaleQuery } from '../domain/journalText'
+import { ProductForm } from './ProductForm'
 import { productLabel, useCan, useMe } from '../data/selectors'
 import { UNIT_LABEL, normalize, sellableQty, unitPrice, describeQty } from '../domain/rules'
 import { dateTimeFr, money, uid } from '../domain/format'
@@ -23,40 +25,93 @@ export function Pos() {
   const [receipt, setReceipt] = useState<Sale | null>(null)
   const [opId, setOpId] = useState(() => uid('op_'))
   const searchRef = useRef<HTMLInputElement>(null)
+  const [unknown, setUnknown] = useState<string | null>(null)
+  const [creating, setCreating] = useState<{ name?: string; barcode?: string } | null>(null)
+  const [listening, setListening] = useState(false)
+  const recRef = useRef<SpeechRec | null>(null)
+  const parsed = useMemo(() => parseSaleQuery(q), [q])
+
+  // Produits les plus vendus (30 jours) affichés en premier quand la recherche est vide
+  const popularity = useMemo(() => {
+    const since = new Date(Date.now() - 30 * 864e5).toISOString()
+    const m = new Map<string, number>()
+    for (const sale of s.sales) { if (sale.createdAt < since) break; if (sale.status !== 'validated') continue; for (const it of sale.items) m.set(it.productId, (m.get(it.productId) ?? 0) + 1) }
+    return m
+  }, [s.sales])
 
   const stockAt = useCallback((pid: string) => sellableQty(pid, s.balances, s.lots, locationId), [s.balances, s.lots, locationId])
 
-  const results = useMemo(() => {
-    const n = normalize(q)
+  const { results, fuzzy } = useMemo(() => {
+    const n = normalize(parsed.text)
     const list = s.products.filter((p) => p.active)
-    if (!n) return list.slice().sort((a, b) => a.name.localeCompare(b.name))
+    if (!n) return { fuzzy: false, results: list.slice().sort((a, b) => (popularity.get(b.id) ?? 0) - (popularity.get(a.id) ?? 0) || a.name.localeCompare(b.name)) }
     const words = n.split(/\s+/)
-    return list.filter((p) => {
+    const exact = list.filter((p) => {
       const hay = normalize(`${p.name} ${p.dosage} ${p.form} ${p.aliases.join(' ')} ${p.barcodes.join(' ')}`)
       return words.every((w) => hay.includes(w))
     })
-  }, [q, s.products])
+    if (exact.length || n.length < 3 || /^\d+$/.test(n)) return { fuzzy: false, results: exact }
+    // Faute de frappe ou de dictée : propositions les plus proches
+    const near = list.map((p) => ({ p, sc: matchProduct([p], parsed.text).score })).filter((x) => x.sc >= 0.4).sort((a, b) => b.sc - a.sc).slice(0, 8).map((x) => x.p)
+    return { fuzzy: true, results: near }
+  }, [parsed.text, s.products, popularity])
 
   const preview = useMemo(() => { try { return previewSale(s, cart, locationId) } catch { return [] } }, [s, cart, locationId])
   const total = cart.reduce((a, l) => a + unitPrice(s.products.find((p) => p.id === l.productId)!, l.unit) * l.qty, 0)
   const missing = preview.filter((p) => p.missing > 0)
   const change = Number(received) - total
 
-  const add = useCallback((productId: string, unit?: UnitType) => {
+  const add = useCallback((productId: string, unit?: UnitType, qty = 1) => {
     const p = getState().products.find((x) => x.id === productId)!
-    const u = unit ?? (p.units.find((x) => x.isDefaultSaleUnit) ?? p.units[0]).unitType
+    const u = unit && p.units.some((x) => x.unitType === unit) ? unit : (p.units.find((x) => x.isDefaultSaleUnit) ?? p.units[0]).unitType
     setCart((c) => {
       const i = c.findIndex((l) => l.productId === productId && l.unit === u)
-      if (i >= 0) return c.map((l, k) => (k === i ? { ...l, qty: l.qty + 1 } : l))
-      return [...c, { productId, unit: u, qty: 1 }]
+      if (i >= 0) return c.map((l, k) => (k === i ? { ...l, qty: l.qty + qty } : l))
+      return [...c, { productId, unit: u, qty }]
     })
+    return p
   }, [])
 
   const onCode = useCallback((code: string) => {
     const p = getState().products.find((x) => x.barcodes.includes(code.trim()))
-    if (p) { add(p.id); toast(`${productLabel(p)} ajouté`, 'success') }
-    else toast(`Code « ${code} » inconnu.`, 'danger')
+    if (p) { add(p.id); return `${productLabel(p)} ajouté` }
+    setScan(false)
+    setUnknown(code.trim())
+    return `Code ${code} inconnu`
   }, [add])
+
+  /** Valide la recherche : code-barres exact, sinon produit unique (avec la quantité tapée ou dictée). */
+  const submitQuery = useCallback((text: string) => {
+    const st = getState()
+    const code = text.trim()
+    const exact = st.products.find((p) => p.barcodes.includes(code))
+    if (exact) { add(exact.id); setQ(''); return true }
+    if (/^\d{6,}$/.test(code)) { setUnknown(code); setQ(''); return true }
+    return false
+  }, [add])
+
+  const dictate = () => {
+    if (listening) { recRef.current?.stop(); return }
+    const Ctor = (window as unknown as { SpeechRecognition?: SpeechRecCtor; webkitSpeechRecognition?: SpeechRecCtor }).SpeechRecognition
+      ?? (window as unknown as { webkitSpeechRecognition?: SpeechRecCtor }).webkitSpeechRecognition
+    if (!Ctor) { toast('La dictée n’est pas disponible sur ce navigateur (essayez Chrome).', 'danger'); return }
+    const rec = new Ctor()
+    rec.lang = 'fr-FR'; rec.interimResults = false; rec.maxAlternatives = 1
+    rec.onresult = (e) => {
+      const said = e.results[0][0].transcript.replace(/[.?!]$/, '')
+      setQ(said)
+      const pq = parseSaleQuery(said)
+      const n = normalize(pq.text)
+      const list = getState().products.filter((p) => p.active && normalize(`${p.name} ${p.dosage} ${p.aliases.join(' ')}`).includes(n))
+      const best = list.length === 1 ? { product: list[0], score: 1 } : matchProduct(getState().products, pq.text)
+      if (best.product && best.score >= 0.8) { add(best.product.id, pq.unit, pq.qty); toast(`${pq.qty} × ${productLabel(best.product)} ajouté`, 'success'); setQ('') }
+    }
+    rec.onerror = (e) => { if (e.error === 'not-allowed') toast('Autorisez le micro pour dicter.', 'danger'); else if (e.error === 'network') toast('La dictée a besoin d’Internet.', 'danger') }
+    rec.onend = () => setListening(false)
+    recRef.current = rec
+    setListening(true)
+    rec.start()
+  }
 
   // Raccourcis clavier : / pour la recherche, F9 pour valider
   useEffect(() => {
@@ -106,17 +161,27 @@ export function Pos() {
             <input ref={searchRef} autoFocus value={q} onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key !== 'Enter') return
-                const exact = s.products.find((p) => p.barcodes.includes(q.trim()))
-                if (exact) { add(exact.id); setQ(''); return }
-                if (results.length === 1) { add(results[0].id); setQ('') }
+                if (submitQuery(q)) return
+                if (results.length === 1 && !fuzzy) { const p = add(results[0].id, parsed.unit, parsed.qty); toast(`${parsed.qty} × ${productLabel(p)} ajouté`, 'success'); setQ('') }
               }}
-              placeholder="Scanner (douchette) ou rechercher un produit…"
+              placeholder="Nom, code-barres ou « 2 plq paracétamol »…"
               className="w-full h-14 rounded-2xl bg-white pl-12 pr-4 text-base shadow-card ring-1 ring-slate-200 focus:outline-none focus:ring-2 focus:ring-primary" />
           </div>
-          <Button size="lg" variant="secondary" className="h-14 px-4" onClick={() => setScan(true)} aria-label="Scanner avec la caméra"><Camera className="size-5" /></Button>
+          <Button size="lg" variant="secondary" className={cx('h-14 px-4', listening && '!bg-red-50 !text-danger ring-red-200 animate-pulse')} onClick={dictate} aria-label="Dicter le produit" title="Dicter (ex. « deux plaquettes de paracétamol »)">{listening ? <MicOff className="size-5" /> : <Mic className="size-5" />}</Button>
+          <Button size="lg" variant="secondary" className="h-14 px-4" onClick={() => setScan(true)} aria-label="Scanner avec la caméra" title="Scanner les codes-barres avec la caméra"><Camera className="size-5" /></Button>
         </div>
+        {(parsed.qty > 1 || parsed.unit) && parsed.text && (
+          <p className="-mt-2 mb-3 text-xs text-primary">Quantité : <b>{parsed.qty}</b>{parsed.unit ? ` ${UNIT_LABEL[parsed.unit].toLowerCase()}${parsed.qty > 1 ? 's' : ''}` : ''} — touchez un produit ou appuyez sur Entrée</p>
+        )}
+        {fuzzy && results.length > 0 && <p className="-mt-2 mb-3 text-xs text-slate-500">Aucun résultat exact. Vouliez-vous dire :</p>}
+        {!q && results.length > 0 && popularity.size > 0 && <p className="-mt-2 mb-3 text-xs text-slate-500">Les plus vendus en premier</p>}
         <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin -mx-1 px-1 pb-2">
-          {results.length === 0 ? <Empty icon={ScanBarcode} title="Aucun produit trouvé" text="Vérifiez l'orthographe ou scannez le code-barres." /> : (
+          {results.length === 0 ? (
+            <div>
+              <Empty icon={ScanBarcode} title={s.products.length === 0 ? 'Aucun produit au catalogue' : 'Aucun produit trouvé'} text={s.products.length === 0 ? 'Ajoutez vos produits (ou importez un tableau Excel) pour commencer à vendre.' : "Vérifiez l'orthographe ou scannez le code-barres."} />
+              {can('catalog.edit') && <div className="flex justify-center -mt-4"><Button icon={PackagePlus} onClick={() => setCreating({ name: /^\d{6,}$/.test(q.trim()) ? '' : parsed.text, barcode: /^\d{6,}$/.test(q.trim()) ? q.trim() : undefined })}>{parsed.text && !/^\d{6,}$/.test(q.trim()) ? `Créer « ${parsed.text} »` : 'Nouveau produit'}</Button></div>}
+            </div>
+          ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
               {results.map((p) => {
                 const st = stockAt(p.id)
@@ -125,7 +190,7 @@ export function Pos() {
                 const def = (p.units.find((x) => x.isDefaultSaleUnit) ?? p.units[0]).unitType
                 const inCart = cart.filter((l) => l.productId === p.id).length > 0
                 return (
-                  <button key={p.id} onClick={() => add(p.id)}
+                  <button key={p.id} onClick={() => { add(p.id, parsed.unit, parsed.qty); if (parsed.qty > 1 || parsed.unit) setQ('') }}
                     className={cx('group relative text-left rounded-2xl bg-white p-3.5 shadow-card ring-1 transition hover:-translate-y-0.5 hover:shadow-lift',
                       inCart ? 'ring-2 ring-primary' : 'ring-slate-900/5', st <= 0 && 'opacity-60')}>
                     <div className="flex items-center justify-between gap-2">
@@ -241,7 +306,12 @@ export function Pos() {
         </div>
       </Card>
 
-      <CameraScanner open={scan} onClose={() => setScan(false)} onCode={onCode} />
+      <CameraScanner open={scan} onClose={() => setScan(false)} onCode={onCode} continuous title="Scanner les articles" />
+      {unknown && <UnknownCodeModal code={unknown} canEdit={can('catalog.edit')} onClose={() => setUnknown(null)}
+        onCreate={() => { setCreating({ barcode: unknown }); setUnknown(null) }}
+        onLinked={(pid) => { add(pid); setUnknown(null) }} />}
+      {creating && <ProductForm initialName={creating.name} initialBarcode={creating.barcode} onClose={() => setCreating(null)}
+        onSaved={(id) => { const p = getState().products.find((x) => x.id === id); setQ(''); if (p && p.salePriceBase > 0) add(id) }} />}
 
       <Modal open={exception.open} onClose={() => setException({ open: false, text: '' })} title="Vente sans stock" subtitle="Exception réservée au responsable — tracée dans le journal d'audit."
         footer={<><Button variant="secondary" onClick={() => setException({ open: false, text: '' })}>Annuler</Button><Button variant="danger" disabled={!exception.text.trim()} onClick={() => validate(exception.text)}>Autoriser et valider</Button></>}>
@@ -253,6 +323,42 @@ export function Pos() {
 
       <ReceiptModal sale={receipt} onClose={() => { setReceipt(null); searchRef.current?.focus() }} seller={me.displayName} />
     </div>
+  )
+}
+
+interface SpeechRec { lang: string; interimResults: boolean; maxAlternatives: number; start(): void; stop(): void
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null
+  onerror: ((e: { error: string }) => void) | null; onend: (() => void) | null }
+type SpeechRecCtor = new () => SpeechRec
+
+/** Code-barres scanné qui n'existe pas encore : créer le produit ou associer le code à un produit existant. */
+function UnknownCodeModal({ code, canEdit, onClose, onCreate, onLinked }: { code: string; canEdit: boolean; onClose: () => void; onCreate: () => void; onLinked: (productId: string) => void }) {
+  const products = useStore((x) => x.products)
+  const [q, setQ] = useState('')
+  const list = useMemo(() => {
+    const words = normalize(q).split(/\s+/).filter(Boolean)
+    return products.filter((p) => p.active && words.every((w) => normalize(`${p.name} ${p.dosage} ${p.aliases.join(' ')}`).includes(w))).slice(0, 30)
+  }, [q, products])
+  return (
+    <Modal open onClose={onClose} title="Code-barres inconnu" subtitle={<span className="font-mono">{code}</span>}>
+      {!canEdit ? <p className="text-sm text-slate-600">Ce code n'est associé à aucun produit. Cherchez le produit par son nom, et demandez au Responsable d'enregistrer ce code.</p> : (
+        <div className="space-y-4">
+          <Button className="w-full" icon={PackagePlus} onClick={onCreate}>Créer un nouveau produit avec ce code</Button>
+          <div>
+            <p className="text-sm font-medium text-slate-700 mb-1.5 flex items-center gap-1.5"><Link2 className="size-4" /> Ou associer le code à un produit existant</p>
+            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher le produit…" />
+            <div className="mt-2 max-h-64 overflow-y-auto scrollbar-thin divide-y divide-slate-100 rounded-xl ring-1 ring-slate-200">
+              {list.map((p) => (
+                <button key={p.id} className="w-full text-left px-3 py-2 text-sm hover:bg-slate-50" onClick={() => { if (act((d, c) => addBarcode(d, c, p.id, code), { success: `Code associé à ${productLabel(p)}.` }) !== undefined) onLinked(p.id) }}>
+                  <span className="font-medium text-navy">{productLabel(p)}</span>{p.barcodes.length > 0 && <span className="ml-2 text-xs text-slate-400">{p.barcodes.length} code(s)</span>}
+                </button>
+              ))}
+              {list.length === 0 && <p className="px-3 py-4 text-sm text-slate-500 text-center">Aucun produit.</p>}
+            </div>
+          </div>
+        </div>
+      )}
+    </Modal>
   )
 }
 

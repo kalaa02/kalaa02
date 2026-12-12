@@ -1,10 +1,10 @@
 // Services métier — fonctions qui mutent un brouillon d'état de manière atomique.
 // Si une fonction lève une DomainError, le brouillon est abandonné (aucune écriture partielle).
 import type {
-  AppState, Invoice, InvoiceLine, InventorySession, MovementType, Product, Role, Sale, SaleItem,
+  AppState, Invoice, InvoiceLine, InventorySession, MovementType, Product, ProductUnit, Role, Sale, SaleItem,
   StockMovement, UnitType, User,
 } from '../domain/types'
-import { DomainError, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice } from '../domain/rules'
+import { DomainError, UNIT_LABEL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice } from '../domain/rules'
 import { uid } from '../domain/format'
 
 export interface Ctx { actor: User; now: string; online: boolean }
@@ -94,7 +94,8 @@ export function findDuplicates(s: AppState, name: string, barcodes: string[], ex
 export function saveProduct(s: AppState, ctx: Ctx, input: ProductInput, id?: string): Product {
   authorize(s, ctx, 'catalog.edit')
   if (!input.name.trim()) throw new DomainError('VALIDATION_ERROR', 'Le nom est obligatoire.')
-  if (!(input.salePriceBase > 0)) throw new DomainError('VALIDATION_ERROR', 'Le prix de vente doit être positif.')
+  // Prix 0 autorisé : « prix à définir » (le produit ne peut pas être vendu tant qu'il n'a pas de prix).
+  if (!(input.salePriceBase >= 0)) throw new DomainError('VALIDATION_ERROR', 'Le prix de vente ne peut pas être négatif.')
   if (input.units.length === 0 || input.units.some((u) => !(u.factorToBaseUnit > 0) || !Number.isInteger(u.factorToBaseUnit)))
     throw new DomainError('VALIDATION_ERROR', 'Les facteurs de conversion doivent être des entiers positifs.')
   const codes = input.barcodes.map((b) => b.trim()).filter(Boolean)
@@ -103,6 +104,8 @@ export function saveProduct(s: AppState, ctx: Ctx, input: ProductInput, id?: str
 
   if (id) {
     const p = getProduct(s, id)
+    const k = rescaleFactor(p.units, input.units)
+    if (k !== 1) rescaleProduct(s, ctx, p, k)
     if (p.salePriceBase !== input.salePriceBase) {
       s.priceHistory.unshift({ id: uid('ph_'), productId: id, priceType: 'sale', oldValue: p.salePriceBase, newValue: input.salePriceBase, changedBy: ctx.actor.id, changedAt: ctx.now })
     }
@@ -114,6 +117,66 @@ export function saveProduct(s: AppState, ctx: Ctx, input: ProductInput, id?: str
   s.products.push(p)
   s.priceHistory.unshift({ id: uid('ph_'), productId: p.id, priceType: 'sale', oldValue: null, newValue: p.salePriceBase, changedBy: ctx.actor.id, changedAt: ctx.now })
   audit(s, ctx, 'product.create', 'product', p.id, { name: p.name }, p.controlled)
+  return p
+}
+
+/**
+ * Changement de conditionnement : si l'unité de base change (ex. produit importé « à la boîte »
+ * que l'on vend désormais à la plaquette), renvoie k = nombre de nouvelles unités de base
+ * dans l'ancienne. Toutes les quantités existantes sont alors multipliées par k et les prix divisés.
+ */
+export function rescaleFactor(oldUnits: ProductUnit[], newUnits: ProductUnit[]): number {
+  const oldBase = oldUnits.find((u) => u.factorToBaseUnit === 1)?.unitType
+  if (!oldBase) return 1
+  const inNew = newUnits.find((u) => u.unitType === oldBase)
+  if (!inNew) throw new DomainError('VALIDATION_ERROR', `Gardez le conditionnement « ${UNIT_LABEL[oldBase]} » : le stock existant est compté ainsi.`)
+  return inNew.factorToBaseUnit
+}
+
+function rescaleProduct(s: AppState, ctx: Ctx, p: Product, k: number) {
+  const r2 = (x: number) => Math.round((x / k) * 10000) / 10000
+  for (const b of s.balances) if (b.productId === p.id) b.quantityBase *= k
+  for (const m of s.movements) if (m.productId === p.id) m.quantityDeltaBase *= k
+  for (const l of s.lots) if (l.productId === p.id) l.purchasePriceBase = r2(l.purchasePriceBase)
+  for (const inv of s.invoices) for (const l of inv.lines) if (l.productId === p.id) { l.quantityBase *= k; l.purchasePriceBase = r2(l.purchasePriceBase) }
+  for (const sale of s.sales) for (const it of sale.items) if (it.productId === p.id) {
+    it.baseQty *= k
+    if (it.uncoveredBase) it.uncoveredBase *= k
+    for (const a of it.allocations) { a.quantityBase *= k; a.purchasePriceSnapshot = r2(a.purchasePriceSnapshot) }
+  }
+  for (const r of s.customerReturns) if (r.productId === p.id) r.quantityBase *= k
+  for (const inv of s.inventories) for (const it of inv.items) if (it.productId === p.id) { it.theoreticalQty *= k; if (it.countedQty != null) it.countedQty *= k }
+  for (const h of s.priceHistory) if (h.productId === p.id) { h.newValue = r2(h.newValue); if (h.oldValue != null) h.oldValue = r2(h.oldValue) }
+  p.salePriceBase = r2(p.salePriceBase)
+  p.threshold *= k
+  audit(s, ctx, 'product.repackage', 'product', p.id, { name: p.name, factor: k })
+}
+
+/** Stock déjà présent en rayon (sans facture) : crée un lot et une entrée « Stock initial ». */
+export function addOpeningStock(s: AppState, ctx: Ctx, a: { productId: string; quantityBase: number; expiryDate: string; purchasePriceBase: number; locationId: string; batchNumber?: string }) {
+  authorize(s, ctx, 'stock.adjust')
+  const p = getProduct(s, a.productId)
+  if (!(a.quantityBase > 0) || !Number.isInteger(a.quantityBase)) throw new DomainError('VALIDATION_ERROR', 'Quantité de stock invalide.')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(a.expiryDate)) throw new DomainError('VALIDATION_ERROR', 'La date de péremption est obligatoire pour entrer du stock.')
+  if (!(a.purchasePriceBase >= 0)) throw new DomainError('VALIDATION_ERROR', "Prix d'achat invalide.")
+  const lot = { id: uid('lot_'), productId: p.id, batchNumber: a.batchNumber, expiryDate: a.expiryDate, purchasePriceBase: a.purchasePriceBase, status: 'active' as const, createdAt: ctx.now }
+  s.lots.push(lot)
+  move(s, ctx, { productId: p.id, lotId: lot.id, locationId: a.locationId, type: 'adjustment', quantityDeltaBase: a.quantityBase, reason: 'Stock initial', sourceType: 'opening_stock', sourceId: lot.id })
+  audit(s, ctx, 'stock.opening', 'lot', lot.id, { productId: p.id, quantityBase: a.quantityBase, expiryDate: a.expiryDate })
+  return lot
+}
+
+/** Associe un code-barres scanné à un produit existant. */
+export function addBarcode(s: AppState, ctx: Ctx, productId: string, code: string) {
+  authorize(s, ctx, 'catalog.edit')
+  const c = code.trim()
+  if (!c) throw new DomainError('VALIDATION_ERROR', 'Code vide.')
+  const clash = s.products.find((p) => p.barcodes.includes(c))
+  if (clash) throw new DomainError('DUPLICATE_SUSPECTED', `Code-barres déjà utilisé par « ${clash.name} ».`)
+  const p = getProduct(s, productId)
+  p.barcodes.push(c)
+  p.updatedAt = ctx.now
+  audit(s, ctx, 'product.barcode', 'product', p.id, { code: c })
   return p
 }
 
@@ -579,7 +642,7 @@ export interface JournalLine { productId: string; unit: UnitType; qty: number; a
  */
 export function createJournalSale(
   s: AppState, ctx: Ctx,
-  args: { date: string; lines: JournalLine[]; locationId: string; operationId: string; declaredTotal?: number },
+  args: { date: string; lines: JournalLine[]; locationId: string; operationId: string; declaredTotal?: number; source?: 'journal' | 'import' },
 ): Sale {
   authorize(s, ctx, 'sale.create')
   if (!/^\d{4}-\d{2}-\d{2}$/.test(args.date)) throw new DomainError('VALIDATION_ERROR', 'Date du cahier invalide.')
@@ -603,7 +666,7 @@ export function createJournalSale(
   s.counters.sale += 1
   const sale: Sale = {
     id: uid('s_'), number: `V-${String(s.counters.sale).padStart(5, '0')}`, status: 'validated', items: [], total: 0,
-    createdBy: ctx.actor.id, createdAt, operationId: args.operationId, offline: !ctx.online, source: 'journal',
+    createdBy: ctx.actor.id, createdAt, operationId: args.operationId, offline: !ctx.online, source: args.source ?? 'journal',
     declaredTotal: args.declaredTotal || undefined,
   }
   preview.forEach((p, i) => {
@@ -619,7 +682,7 @@ export function createJournalSale(
       move(s, dctx, { productId: p.product.id, lotId: a.lotId, locationId: a.locationId, type: 'sale_out', quantityDeltaBase: -a.quantityBase, sourceType: 'sale', sourceId: sale.id })
   })
   if (missing.length) {
-    sale.exception = { justification: `Cahier de caisse du ${args.date} : vendu sans stock enregistré`, approvedBy: ctx.actor.id }
+    sale.exception = { justification: `${args.source === 'import' ? 'Ventes importées' : 'Cahier de caisse'} du ${args.date} : vendu sans stock enregistré`, approvedBy: ctx.actor.id }
     notify(s, ctx, { key: `anomaly:${sale.id}`, type: 'anomaly', severity: 'warning', entityType: 'sale', entityId: sale.id, title: 'Cahier : ventes sans stock', body: `${sale.number} — ${missing.map((m) => m.product.name).join(', ')}` })
   }
   // Les ventes sont triées de la plus récente à la plus ancienne
@@ -627,6 +690,6 @@ export function createJournalSale(
   s.sales.splice(at === -1 ? s.sales.length : at, 0, sale)
   if (!ctx.online) s.syncQueue.push({ operationId: args.operationId, kind: 'sale.create', entityId: sale.id, createdAt: ctx.now })
   const diffs = sale.items.filter((it) => it.catalogPrice && Math.abs(it.unitPrice - it.catalogPrice) >= 1).length
-  audit(s, ctx, 'sale.journal', 'sale', sale.id, { date: args.date, total: sale.total, declaredTotal: args.declaredTotal, lines: sale.items.length, priceDiffs: diffs, noStock: missing.length })
+  audit(s, ctx, args.source === 'import' ? 'sale.import' : 'sale.journal', 'sale', sale.id, { date: args.date, total: sale.total, declaredTotal: args.declaredTotal, lines: sale.items.length, priceDiffs: diffs, noStock: missing.length })
   return sale
 }
