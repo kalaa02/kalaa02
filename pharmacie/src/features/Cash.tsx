@@ -1,15 +1,16 @@
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Ban, CheckCircle2, Lock, Plus, Wallet, TrendingDown, TrendingUp, Truck, Scale } from 'lucide-react'
+import { TableImport } from './TableImport'
+import { Ban, CheckCircle2, FileSpreadsheet, Lock, Plus, Wallet, TrendingDown, TrendingUp, Truck, Scale } from 'lucide-react'
 import { Badge, Button, Card, CardHeader, Confirm, Empty, Field, Input, Modal, PageHeader, Select, Table, Tabs, Textarea, cx } from '../components/ui'
 import { Donut } from '../components/charts'
 import { act, useStore } from '../data/store'
 import { addExpense, cancelExpense, cashSummary, closeCash } from '../data/services'
 import { useCan } from '../data/selectors'
-import { todayISO } from '../domain/rules'
+import { EXPENSE_CATEGORIES, todayISO } from '../domain/rules'
 import { dateFr, dateTimeFr, money } from '../domain/format'
 
-const CATS = ['Transport', 'Électricité / générateur', 'Loyer', 'Fournitures', 'Salaires & primes', 'Entretien', 'Communication', 'Taxes & frais', 'Divers']
+const CATS = EXPENSE_CATEGORIES
 const COLORS = ['#16697A', '#D97706', '#12344D', '#2D6A4F', '#7C3AED', '#DB2777', '#0284C7', '#B91C1C', '#64748B']
 
 export function Cash() {
@@ -18,6 +19,7 @@ export function Cash() {
   const [params, setParams] = useSearchParams()
   const [tab, setTab] = useState<'caisse' | 'depenses'>(params.get('depense') ? 'depenses' : 'caisse')
   const [date, setDate] = useState(todayISO())
+  const [importing, setImporting] = useState(false)
   const [newExp, setNewExp] = useState(!!params.get('depense'))
   const [cancel, setCancel] = useState<string | null>(null)
   const [closing, setClosing] = useState({ physical: '', note: '' })
@@ -35,7 +37,8 @@ export function Cash() {
   return (
     <div>
       <PageHeader title="Dépenses & caisse" subtitle="Solde théorique, comptage physique et écarts tracés" icon={Wallet}
-        actions={<Button icon={Plus} onClick={() => setNewExp(true)}>Nouvelle dépense</Button>} />
+        actions={<><Button variant="secondary" icon={FileSpreadsheet} onClick={() => setImporting(true)}>Importer Excel</Button><Button icon={Plus} onClick={() => setNewExp(true)}>Nouvelle dépense</Button></>} />
+      {importing && <TableImport kind="expenses" onClose={() => setImporting(false)} />}
       <div className="mb-5"><Tabs value={tab} onChange={setTab} items={[{ value: 'caisse', label: 'Caisse du jour' }, { value: 'depenses', label: 'Dépenses', count: s.expenses.filter((e) => e.status === 'active').length }]} /></div>
 
       {tab === 'caisse' && (

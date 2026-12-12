@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Receipt, RotateCcw, Undo2, Printer, ShieldAlert, WifiOff } from 'lucide-react'
+import { FileSpreadsheet, Receipt, RotateCcw, Undo2, Printer, ShieldAlert, WifiOff } from 'lucide-react'
+import { TableImport } from './TableImport'
 import { Badge, Button, Card, Confirm, Empty, Field, Input, Modal, PageHeader, Select, Table, Textarea, cx } from '../components/ui'
 import { act, useStore } from '../data/store'
 import { customerReturn, reverseSale } from '../data/services'
@@ -17,6 +18,7 @@ export function Sales() {
   const [user, setUser] = useState('')
   const selected = s.sales.find((x) => x.id === params.get('id'))
   const [receipt, setReceipt] = useState(false)
+  const [importing, setImporting] = useState(false)
   const [reverse, setReverse] = useState({ open: false, reason: '' })
   const [ret, setRet] = useState({ open: false, productId: '', qty: '1', reason: '', restock: true })
 
@@ -27,7 +29,9 @@ export function Sales() {
 
   return (
     <div>
-      <PageHeader title="Historique des ventes" subtitle="Ventes verrouillées après validation — correction par contre-opération" icon={Receipt} />
+      <PageHeader title="Historique des ventes" subtitle="Ventes verrouillées après validation — correction par contre-opération" icon={Receipt}
+        actions={<Button variant="secondary" icon={FileSpreadsheet} onClick={() => setImporting(true)}>Importer Excel</Button>} />
+      {importing && <TableImport kind="sales" onClose={() => setImporting(false)} />}
       <div className="grid xl:grid-cols-[1fr_420px] gap-6">
         <Card>
           <div className="flex flex-wrap items-center gap-2 p-4 border-b border-slate-100">

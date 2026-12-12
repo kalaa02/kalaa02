@@ -5,7 +5,7 @@ import { DomainError, normalize } from '../domain/rules'
 import { uid } from '../domain/format'
 import { audit, saveInvoiceDraft, type Ctx } from './services'
 
-export interface ImportLine { name: string; qty: number; unitPrice: number; total?: number; flag?: string; note?: string }
+export interface ImportLine { name: string; qty: number; unitPrice: number; total?: number; flag?: string; note?: string; expiryDate?: string; batch?: string; productId?: string }
 export interface ImportInvoice {
   supplier: string; number: string; date: string; client?: string; page?: string
   lines: ImportLine[]; declaredSubtotal?: number | null; declaredTotal?: number | null
@@ -71,6 +71,7 @@ export function planImport(s: AppState, f: ImportFile): ImportPlan {
 export function importInvoices(s: AppState, ctx: Ctx, f: ImportFile, locationId: string) {
   if (ctx.actor.role !== 'manager') throw new DomainError('FORBIDDEN', 'Seul le Responsable peut importer des factures.')
   let created = 0, skipped = 0, products = 0, suppliers = 0
+  const ids: string[] = []
   let catId = s.categories.find((c) => c.name === 'À classer')?.id
   for (const inv of f.invoices) {
     let sup = s.suppliers.find((x) => keyOf(x.name) === keyOf(inv.supplier))
@@ -81,7 +82,7 @@ export function importInvoices(s: AppState, ctx: Ctx, f: ImportFile, locationId:
     }
     if (s.invoices.some((x) => x.supplierId === sup.id && x.invoiceNumber.trim() === inv.number.trim())) { skipped++; continue }
     const lines = inv.lines.map((l) => {
-      let p = findProductByName(s, l.name)
+      let p = (l.productId ? s.products.find((x) => x.id === l.productId) : undefined) ?? findProductByName(s, l.name)
       if (!p) {
         if (!catId) { catId = uid('cat_'); s.categories.push({ id: catId, name: 'À classer', color: '#64748B' }) }
         const controlled = /contr[ôo]l|barr/i.test(l.flag ?? '')
@@ -94,7 +95,7 @@ export function importInvoices(s: AppState, ctx: Ctx, f: ImportFile, locationId:
         audit(s, ctx, 'product.create', 'product', p.id, { name: p.name, source: 'import', salePrice: 'à définir' }, controlled)
       }
       return {
-        productId: p.id, quantityBase: l.qty, purchasePriceBase: l.unitPrice, expiryDate: '', rawName: l.name,
+        productId: p.id, quantityBase: l.qty, purchasePriceBase: l.unitPrice, expiryDate: l.expiryDate ?? '', batchNumber: l.batch || undefined, rawName: l.name,
         flag: l.flag, note: l.note,
       }
     })
@@ -108,8 +109,9 @@ export function importInvoices(s: AppState, ctx: Ctx, f: ImportFile, locationId:
       lines, discount, paidOnReceipt: inv.paid ?? 0, notes,
     })
     d.importedFrom = f.source ?? 'import'
+    ids.push(d.id)
     created++
   }
   audit(s, ctx, 'invoice.import', 'invoice', '*', { created, skipped, products, suppliers, source: f.source })
-  return { created, skipped, products, suppliers }
+  return { created, skipped, products, suppliers, ids }
 }

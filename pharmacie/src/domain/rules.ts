@@ -2,6 +2,7 @@
 import type { Lot, Product, StockBalance, UnitType, SaleAllocation } from './types'
 
 export const UNIT_LABEL: Record<UnitType, string> = { box: 'Boîte', blister: 'Plaquette', unit: 'Unité' }
+export const EXPENSE_CATEGORIES = ['Transport', 'Électricité / générateur', 'Loyer', 'Fournitures', 'Salaires & primes', 'Entretien', 'Communication', 'Taxes & frais', 'Divers']
 export const UNIT_LABEL_PLURAL: Record<UnitType, string> = { box: 'boîtes', blister: 'plaquettes', unit: 'unités' }
 
 export type ErrorCode =

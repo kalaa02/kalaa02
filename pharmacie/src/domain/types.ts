@@ -126,7 +126,7 @@ export interface Sale {
   reversedBy?: string
   exception?: { justification: string; approvedBy: string }
   /** 'journal' : vente reprise d'un cahier de caisse manuscrit */
-  source?: 'pos' | 'journal'
+  source?: 'pos' | 'journal' | 'import'
   /** total écrit dans le cahier pour cette page */
   declaredTotal?: number
 }

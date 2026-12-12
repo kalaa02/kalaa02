@@ -29,7 +29,7 @@ describe('import de factures transcrites', () => {
     const { s, ctx } = setup()
     expect(planImport(s, file)).toMatchObject({ newSuppliers: ['GROSSISTE A', 'GROSSISTE B'], flaggedLines: 1 })
     const r = importInvoices(s, ctx, file, 'loc_reserve')
-    expect(r).toEqual({ created: 2, skipped: 0, products: 8, suppliers: 2 })
+    expect(r).toMatchObject({ created: 2, skipped: 0, products: 8, suppliers: 2 })
     expect(s.invoices.every((i) => i.status === 'draft')).toBe(true)
     expect(s.products.every((p) => p.salePriceBase === 0)).toBe(true)
     expect(s.lots).toHaveLength(0)
