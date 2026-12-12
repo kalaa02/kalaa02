@@ -4,7 +4,7 @@ import type {
   AppState, Category, Invoice, InvoiceLine, InventorySession, MovementType, PackagingPreset, Product, ProductUnit, Role, Sale, SaleItem,
   StockMovement, UnitType, User,
 } from '../domain/types'
-import { DomainError, UNIT_LABEL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice } from '../domain/rules'
+import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice } from '../domain/rules'
 import { uid } from '../domain/format'
 
 export interface Ctx { actor: User; now: string; online: boolean }
@@ -104,7 +104,9 @@ export function saveProduct(s: AppState, ctx: Ctx, input: ProductInput, id?: str
 
   if (id) {
     const p = getProduct(s, id)
-    const k = rescaleFactor(p.units, input.units)
+    const used = s.balances.some((b) => b.productId === id && b.quantityBase !== 0) || s.movements.some((m) => m.productId === id)
+      || s.sales.some((x) => x.items.some((it) => it.productId === id))
+    const k = rescaleFactor(p.units, input.units, used)
     if (k !== 1) rescaleProduct(s, ctx, p, k)
     if (p.salePriceBase !== input.salePriceBase) {
       s.priceHistory.unshift({ id: uid('ph_'), productId: id, priceType: 'sale', oldValue: p.salePriceBase, newValue: input.salePriceBase, changedBy: ctx.actor.id, changedAt: ctx.now })
@@ -125,12 +127,17 @@ export function saveProduct(s: AppState, ctx: Ctx, input: ProductInput, id?: str
  * que l'on vend désormais à la plaquette), renvoie k = nombre de nouvelles unités de base
  * dans l'ancienne. Toutes les quantités existantes sont alors multipliées par k et les prix divisés.
  */
-export function rescaleFactor(oldUnits: ProductUnit[], newUnits: ProductUnit[]): number {
+export function rescaleFactor(oldUnits: ProductUnit[], newUnits: ProductUnit[], used = true): number {
   const oldBase = oldUnits.find((u) => u.factorToBaseUnit === 1)?.unitType
   if (!oldBase) return 1
   const inNew = newUnits.find((u) => u.unitType === oldBase)
-  if (!inNew) throw new DomainError('VALIDATION_ERROR', `Gardez le conditionnement « ${UNIT_LABEL[oldBase]} » : le stock existant est compté ainsi.`)
-  return inNew.factorToBaseUnit
+  if (inNew) return inNew.factorToBaseUnit
+  // Aucun stock ni historique : rien à convertir.
+  if (!used) return 1
+  // Article vendu tel quel des deux côtés (ex. sirop importé « à la boîte », vendu désormais « à l'unité ») :
+  // 1 ancien article = 1 nouvel article, simple changement de nom.
+  if (oldUnits.length === 1 && newUnits.length === 1) return 1
+  throw new DomainError('VALIDATION_ERROR', `Ce produit a déjà du stock compté en ${UNIT_LABEL_PLURAL[oldBase]}. Choisissez un conditionnement qui contient la ${UNIT_LABEL[oldBase].toLowerCase()} (par ex. « Boîte d'unités » ou « Boîte de plaquettes »).`)
 }
 
 function rescaleProduct(s: AppState, ctx: Ctx, p: Product, k: number) {
