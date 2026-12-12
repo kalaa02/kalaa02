@@ -1,0 +1,32 @@
+rules_version = '2';
+// Règles de sécurité PharmaFlow — à coller dans Firebase : Firestore Database → Règles → Publier.
+// Seuls les comptes invités par le Responsable (documents « members ») peuvent lire et écrire.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null && request.auth.token.email != null; }
+    function myEmail() { return request.auth.token.email.lower(); }
+    function memberDoc() { return /databases/$(db)/documents/pharmacies/main/members/$(myEmail()); }
+    function isMember() { return signedIn() && exists(memberDoc()) && get(memberDoc()).data.active == true; }
+    function isManager() { return isMember() && get(memberDoc()).data.role == 'manager'; }
+    function ownerDoc() { return /databases/$(db)/documents/pharmacies/main/meta/owner; }
+
+    // Propriétaire : créé une seule fois, lors de la mise en ligne depuis le téléphone de la pharmacie.
+    match /pharmacies/main/meta/owner {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.email == myEmail();
+      allow update, delete: if false;
+    }
+    // Membres : gérés par le Responsable ; le propriétaire peut s'inscrire lui-même comme Responsable.
+    match /pharmacies/main/members/{mail} {
+      allow read: if signedIn() && (mail == myEmail() || isMember());
+      allow create, update: if isManager()
+        || (signedIn() && mail == myEmail() && request.resource.data.role == 'manager'
+            && getAfter(ownerDoc()).data.email == myEmail());
+      allow delete: if isManager();
+    }
+    // Données de la pharmacie
+    match /pharmacies/main/{col}/{id} {
+      allow read, write: if col != 'members' && col != 'meta' && isMember();
+    }
+  }
+}

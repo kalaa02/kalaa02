@@ -65,6 +65,19 @@ Le bouton **Importer Excel** se trouve dans Produits, Historique des ventes, Ach
 - **Factures** : regroupées par fournisseur et numéro, elles arrivent en brouillon. Une option valide directement celles qui sont complètes.
 - **Dépenses** : la catégorie est reconnue, et une dépense déjà enregistrée n'est pas importée deux fois.
 
+## Synchronisation entre téléphones (Firebase)
+
+- Projet Firebase gratuit (offre Spark). La configuration se trouve dans `src/data/firebaseConfig.ts` ; elle n'est pas secrète. Les règles de sécurité sont dans `firestore.rules`, à publier dans la console Firebase. Le bouton **Copier les règles** (Administration → En ligne) les copie.
+- **Mise en ligne** (une seule fois, depuis le téléphone de la pharmacie) : Administration → En ligne → Mettre en ligne. Le compte du Responsable devient propriétaire, tous les comptes deviennent membres et les données sont envoyées.
+- **Collègues** : ils sont invités dans Utilisateurs. Sur leur téléphone, « Première connexion sur ce téléphone » crée leur mot de passe en ligne et télécharge les données. Un e-mail non invité est refusé.
+- **Fonctionnement** :
+  - chaque objet est un document `pharmacies/main/<collection>/<id>` horodaté par le serveur ;
+  - seuls les objets modifiés sont envoyés (partage structurel d'immer) ;
+  - chaque appareil ne lit que ce qui a changé depuis sa dernière réception ;
+  - les soldes de stock sont recalculés à partir des mouvements, donc deux ventes simultanées ne s'écrasent jamais ;
+  - hors ligne, Firebase garde les écritures et les envoie au retour du réseau.
+- **Test local** : avec `localStorage['pharmaflow.emulator'] = '1'`, l'application utilise les émulateurs Firebase (auth sur le port 9099, Firestore sur le port 8080).
+
 ## Architecture
 
 ```

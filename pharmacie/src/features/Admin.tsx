@@ -9,14 +9,16 @@ import { dateTimeFr } from '../domain/format'
 import type { Role, User } from '../domain/types'
 import { downloadBlob, toCsv } from '../utils/export'
 import { useAuditList } from './Misc'
+import { CloudSync } from './CloudSync'
 
 export function Admin() {
-  const [tab, setTab] = useState<'users' | 'settings' | 'audit' | 'backup'>('users')
+  const [tab, setTab] = useState<'users' | 'cloud' | 'settings' | 'audit' | 'backup'>('users')
   return (
     <div>
       <PageHeader title="Administration" subtitle="Utilisateurs, paramètres, audit et sauvegarde" icon={Settings} />
-      <div className="mb-6"><Tabs value={tab} onChange={setTab} items={[{ value: 'users', label: 'Utilisateurs' }, { value: 'settings', label: 'Paramètres' }, { value: 'audit', label: "Journal d'audit" }, { value: 'backup', label: 'Sauvegarde' }]} /></div>
+      <div className="mb-6"><Tabs value={tab} onChange={setTab} items={[{ value: 'users', label: 'Utilisateurs' }, { value: 'cloud', label: 'En ligne' }, { value: 'settings', label: 'Paramètres' }, { value: 'audit', label: "Journal d'audit" }, { value: 'backup', label: 'Sauvegarde' }]} /></div>
       {tab === 'users' && <UsersTab />}
+      {tab === 'cloud' && <CloudSync />}
       {tab === 'settings' && <SettingsTab />}
       {tab === 'audit' && <AuditTab />}
       {tab === 'backup' && <BackupTab />}
@@ -151,6 +153,7 @@ function BackupTab() {
   const [reset, setReset] = useState(false)
   const [real, setReal] = useState(false)
   const me = useStore((s) => s.users.find((u) => u.id === s.currentUserId))
+  const cloudOn = useStore((s) => !!s.cloud?.connected)
   const [form, setForm] = useState({ pharmacyName: '', managerName: '', email: '', confirm: '', pwd: '', pwd2: '' })
   const [restore, setRestore] = useState<File | null>(null)
   const exportJson = () => {
@@ -171,7 +174,7 @@ function BackupTab() {
   }
   return (
     <div className="grid md:grid-cols-3 gap-6">
-      <Card className="p-6 md:col-span-3 bg-hero text-white ring-0">
+      {!cloudOn && <Card className="p-6 md:col-span-3 bg-hero text-white ring-0">
         <div className="flex flex-wrap items-center gap-4">
           <span className="grid size-12 place-items-center rounded-2xl bg-white/15"><Rocket className="size-6" /></span>
           <div className="flex-1 min-w-60">
@@ -180,7 +183,7 @@ function BackupTab() {
           </div>
           <Button variant="secondary" onClick={() => { setForm({ pharmacyName: '', managerName: me?.displayName.includes('Démo') ? '' : me?.displayName ?? '', email: me?.email.endsWith('.local') ? '' : me?.email ?? '', confirm: '', pwd: '', pwd2: '' }); setReal(true) }}>Démarrer</Button>
         </div>
-      </Card>
+      </Card>}
       <Card className="p-6">
         <span className="grid size-12 place-items-center rounded-2xl bg-sky-50 text-sky-600"><RefreshCw className="size-6" /></span>
         <h3 className="mt-4 font-semibold text-navy">Mise à jour</h3>
@@ -202,12 +205,12 @@ function BackupTab() {
       <Card className="p-6">
         <span className="grid size-12 place-items-center rounded-2xl bg-amber-50 text-warning"><Upload className="size-6" /></span>
         <h3 className="mt-4 font-semibold text-navy">Restauration</h3>
-        <p className="text-sm text-slate-500 mt-1">Remplace toutes les données locales par une sauvegarde.</p>
+        <p className="text-sm text-slate-500 mt-1">{cloudOn ? 'Remplace les données par une sauvegarde, sur tous les téléphones synchronisés.' : 'Remplace toutes les données locales par une sauvegarde.'}</p>
         <label className="mt-5 flex h-10 items-center justify-center gap-2 rounded-xl ring-1 ring-slate-200 text-sm font-medium cursor-pointer hover:bg-slate-50">
           <Upload className="size-4" /> Choisir un fichier
           <input type="file" accept="application/json" className="hidden" onChange={(e) => setRestore(e.target.files?.[0] ?? null)} />
         </label>
-        <Button className="mt-2 w-full" variant="ghost" icon={RotateCcw} onClick={() => setReset(true)}>Réinitialiser la démo</Button>
+        {!cloudOn && <Button className="mt-2 w-full" variant="ghost" icon={RotateCcw} onClick={() => setReset(true)}>Réinitialiser la démo</Button>}
       </Card>
       <Confirm open={!!restore} onClose={() => setRestore(null)} danger title="Restaurer cette sauvegarde ?" confirmLabel="Restaurer"
         text={`Toutes les données actuelles seront remplacées par « ${restore?.name} ». Exportez d'abord une sauvegarde si nécessaire.`}

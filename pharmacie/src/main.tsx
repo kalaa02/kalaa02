@@ -2,12 +2,16 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App'
+import { getState } from './data/store'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
   </StrictMode>,
 )
+
+// Appareil synchronisé : reprise de la synchronisation en ligne (chargée à la demande)
+if (getState().cloud?.connected) import('./data/cloud').then((m) => m.resume()).catch((e) => console.error(e))
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {

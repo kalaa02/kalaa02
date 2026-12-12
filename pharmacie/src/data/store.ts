@@ -1,5 +1,6 @@
 // Store local-first : état persistant (localStorage), mutations atomiques, file de synchronisation.
 import { useRef, useSyncExternalStore } from 'react'
+import { current, isDraft, produce, setAutoFreeze } from 'immer'
 import type { AppState, User } from '../domain/types'
 import { DomainError } from '../domain/rules'
 import { createEmptyState, createSeedState, STATE_VERSION } from './seed'
@@ -24,6 +25,38 @@ const emit = () => listeners.forEach((l) => l())
 
 function persist() {
   try { localStorage.setItem(KEY, JSON.stringify(state)) } catch { toast('Stockage local plein : exportez une sauvegarde.', 'danger') }
+}
+
+// L'état n'est jamais gelé : les mutations passent par act()/setRaw() (immer, partage structurel).
+setAutoFreeze(false)
+
+/** Appelé après chaque mutation locale (prev → next) : sert à l'envoi en ligne. */
+type SyncHook = (prev: AppState, next: AppState) => void
+let syncHook: SyncHook | null = null
+export function setSyncHook(h: SyncHook | null) { syncHook = h }
+
+function commit(next: AppState, upload = true) {
+  const prev = state
+  if (prev === next) return
+  state = next
+  persist()
+  emit()
+  if (upload && syncHook) { try { syncHook(prev, next) } catch (e) { console.error('sync', e) } }
+}
+
+/** Données reçues d'un autre appareil : appliquées sans être renvoyées. */
+export function applyRemote(fn: (s: AppState) => AppState) { commit(fn(state), false) }
+
+/** Les objets renvoyés par une mutation ne doivent pas rester des brouillons immer. */
+function detach<T>(x: T): T {
+  if (isDraft(x)) return current(x as never) as T
+  if (Array.isArray(x)) return x.map(detach) as T
+  if (x && typeof x === 'object' && Object.getPrototypeOf(x) === Object.prototype) {
+    const o: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(x)) o[k] = detach(v)
+    return o as T
+  }
+  return x
 }
 
 export function getState() { return state }
@@ -69,16 +102,18 @@ export function currentUser(): User | undefined {
 export function act<T>(fn: (draft: AppState, ctx: Ctx) => T, opts: { success?: string; silent?: boolean } = {}): T | undefined {
   const actor = currentUser()
   if (!actor) { toast('Session expirée, reconnectez-vous.', 'danger'); return undefined }
-  const draft = structuredClone(state)
   const ctx: Ctx = { actor, now: new Date().toISOString(), online: isOnline() }
   try {
-    const res = fn(draft, ctx)
-    refreshAlerts(draft, ctx)
-    state = draft
-    persist()
-    emit()
+    let res!: T
+    // produce : brouillon copié à la demande ; si fn lève une erreur, rien n'est écrit.
+    const next = produce(state, (d) => {
+      res = detach(fn(d as AppState, ctx))
+      refreshAlerts(d as AppState, ctx)
+    })
+    commit(next)
     if (opts.success) toast(opts.success, 'success')
-    return res
+    // Succès d'une mutation sans valeur de retour : on renvoie true (undefined signifie « échec »).
+    return res === undefined ? (true as T) : res
   } catch (e) {
     if (e instanceof DomainError) toast(e.message, 'danger', e.code === 'VALIDATION_ERROR' ? undefined : `${e.code} · réf. ${e.correlationId}`)
     else { console.error(e); toast('Erreur inattendue. Réessayez.', 'danger') }
@@ -88,11 +123,7 @@ export function act<T>(fn: (draft: AppState, ctx: Ctx) => T, opts: { success?: s
 
 /** Mutations hors services (session, préférences). */
 export function setRaw(fn: (s: AppState) => void) {
-  const draft = structuredClone(state)
-  fn(draft)
-  state = draft
-  persist()
-  emit()
+  commit(produce(state, (d) => { fn(d as AppState) }))
 }
 
 export function login(userId: string) {
@@ -112,7 +143,10 @@ export function setPassword(userId: string, p: { hash: string; salt: string } | 
 }
 export function logout() { setRaw((s) => { s.currentUserId = null }) }
 
+export const isCloud = () => !!state.cloud?.connected
+
 export function resetDemo() {
+  if (isCloud()) throw new Error('Synchronisation active : réinitialisation impossible.')
   const keepUser = state.currentUserId
   state = createSeedState()
   state.currentUserId = keepUser
@@ -121,6 +155,7 @@ export function resetDemo() {
 }
 
 export function startRealData(args: { pharmacyName: string; managerName: string; email: string; password: { hash: string; salt: string } }) {
+  if (isCloud()) throw new Error('Synchronisation active : impossible de repartir à vide.')
   state = createEmptyState(args)
   const m = state.users[0]
   m.passwordHash = args.password.hash
@@ -132,10 +167,13 @@ export function startRealData(args: { pharmacyName: string; managerName: string;
 export function replaceState(next: AppState) {
   if (next.version !== STATE_VERSION || !Array.isArray(next.products)) throw new Error('Format de sauvegarde incompatible')
   next.currentUserId = state.currentUserId
-  state = next
-  persist()
-  emit()
+  next.cloud = state.cloud
+  // Synchronisation active : la sauvegarde restaurée est renvoyée en ligne.
+  commit(next)
 }
+
+/** Remplace tout l'état local (téléchargement initial depuis le serveur). */
+export function setWholeState(next: AppState) { commit(next, false) }
 
 // ---------- Toasts ----------
 export interface Toast { id: number; message: string; tone: 'success' | 'danger' | 'info'; detail?: string }
