@@ -165,4 +165,22 @@ describe('changement de conditionnement', () => {
     expect(s.invoices[0].lines[0]).toMatchObject({ quantityBase: 60, purchasePriceBase: 200 })
     expect(() => S.saveProduct(s, ctx, { ...s.products[0], units: [{ unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: true }] }, p.id)).not.toThrow()
   })
+  it('sirop reçu « à la boîte » passé en « une seule unité » : accepté, stock inchangé', () => {
+    const { s, ctx, loc } = setup()
+    run(s, ctx, 'invoices', [['Fournisseur', 'N° facture', 'Produit', 'Qté', 'PU', 'Péremption'], ['Sifa', '1', 'Anaflam 60ml sirop', 4, 1201, '12/2030']], loc, { autoValidate: true }).res()
+    const p = s.products[0]
+    S.saveProduct(s, ctx, { ...p, salePriceBase: 2500, units: [{ unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: true }] }, p.id)
+    expect(s.products[0].units[0].unitType).toBe('unit')
+    expect(sellableQty(p.id, s.balances, s.lots)).toBe(4)
+    expect(s.lots[0].purchasePriceBase).toBe(1201)
+  })
+  it("sans stock ni historique, tout changement est permis ; avec stock, l'ambiguïté est refusée", () => {
+    const { s, ctx, loc } = setup()
+    const units = [{ unitType: 'box' as const, factorToBaseUnit: 10, isDefaultSaleUnit: true }, { unitType: 'unit' as const, factorToBaseUnit: 1, isDefaultSaleUnit: false }]
+    const p = S.saveProduct(s, ctx, { name: 'Ampoule', dosage: '', form: 'Injectable', categoryId: s.categories[0].id, salePriceBase: 100, threshold: 0, controlled: false, barcodes: [], aliases: [], units })
+    expect(() => S.saveProduct(s, ctx, { ...p, units: [{ unitType: 'box', factorToBaseUnit: 1, isDefaultSaleUnit: true }] }, p.id)).not.toThrow()
+    S.saveProduct(s, ctx, { ...p, units }, p.id)
+    S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 15, expiryDate: '2030-01-31', purchasePriceBase: 50, locationId: loc })
+    expect(() => S.saveProduct(s, ctx, { ...p, units: [{ unitType: 'box', factorToBaseUnit: 1, isDefaultSaleUnit: true }] }, p.id)).toThrow(/déjà du stock/)
+  })
 })

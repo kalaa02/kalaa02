@@ -6,7 +6,7 @@ import { CameraScanner } from '../components/CameraScanner'
 import { act, getState, useStore } from '../data/store'
 import { addOpeningStock, findDuplicates, saveCatalogLists, saveCategory, saveProduct, setSellableStock, type ProductInput } from '../data/services'
 import { productLabel, useCan } from '../data/selectors'
-import { CATEGORY_COLORS, DEFAULT_FORMS, UNIT_LABEL, UNIT_LABEL_PLURAL, describeQty, isExpired, sellableQty } from '../domain/rules'
+import { CATEGORY_COLORS, DEFAULT_FORMS, describeQty, isExpired, sellableQty, suggestUnitName, unitTitle, unitWord } from '../domain/rules'
 import { money } from '../domain/format'
 import type { PackagingPreset, Product, ProductUnit, UnitType } from '../domain/types'
 import { CatalogSettings, packDescription } from './CatalogSettings'
@@ -56,15 +56,16 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   const [newCat, setNewCat] = useState<string | null>(null)
   const [manage, setManage] = useState(false)
   const fresh = () => ({
-    name: initialName ?? '', dosage: '', form: forms[0] ?? 'Comprimé', categoryId: cats.find((c) => c.name === 'À classer')?.id ?? cats[0]?.id ?? s.categories[0].id,
+    name: initialName ?? '', dosage: '', form: forms[0] ?? 'Comprimé', unitName: suggestUnitName(forms[0] ?? 'Comprimé'), categoryId: cats.find((c) => c.name === 'À classer')?.id ?? cats[0]?.id ?? s.categories[0].id,
     threshold: 0, controlled: false, barcodes: [initialBarcode ?? ''], aliases: [] as string[],
   })
   const [f, setF] = useState(() => product
-    ? { name: product.name, dosage: product.dosage, form: product.form, categoryId: product.categoryId, threshold: product.threshold, controlled: product.controlled, barcodes: product.barcodes.length ? [...product.barcodes] : [''], aliases: [...product.aliases] }
+    ? { name: product.name, dosage: product.dosage, form: product.form, unitName: product.unitName ?? '', categoryId: product.categoryId, threshold: product.threshold, controlled: product.controlled, barcodes: product.barcodes.length ? [...product.barcodes] : [''], aliases: [...product.aliases] }
     : fresh())
   const [pk, setPk] = useState<PackState>(() => detectPack(product?.units ?? [{ unitType: 'box', factorToBaseUnit: 30, isDefaultSaleUnit: false }, { unitType: 'blister', factorToBaseUnit: 10, isDefaultSaleUnit: true }, { unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: false }]))
   const [defUnit, setDefUnit] = useState<UnitType>(() => (product?.units.find((u) => u.isDefaultSaleUnit) ?? product?.units[0])?.unitType ?? 'blister')
   const units = useMemo(() => packUnits(pk, defUnit), [pk, defUnit])
+  const nm = { unitName: f.unitName }
   const factor = (t: UnitType) => units.find((u) => u.unitType === t)?.factorToBaseUnit ?? 1
   const def = units.find((u) => u.isDefaultSaleUnit)!.unitType
 
@@ -156,7 +157,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
           <p className="mb-1.5 text-sm font-medium text-slate-700">Forme</p>
           <div className="flex flex-wrap gap-1.5">
             {forms.map((x) => (
-              <button key={x} type="button" onClick={() => { up({ form: x }); setNewForm(null) }}
+              <button key={x} type="button" onClick={() => { up({ form: x, ...(!f.unitName || f.unitName === suggestUnitName(f.form) ? { unitName: suggestUnitName(x) } : {}) }); setNewForm(null) }}
                 className={cx('rounded-full px-3 py-1 text-xs font-medium ring-1', f.form === x && newForm === null ? 'bg-primary text-white ring-primary' : 'bg-white text-slate-600 ring-slate-200')}>{x}</button>
             ))}
             {!forms.includes(f.form) && newForm === null && f.form && <span className="rounded-full px-3 py-1 text-xs font-medium bg-primary text-white">{f.form}</span>}
@@ -181,7 +182,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
             {packCard('boxUnits', "Boîte d'unités", 'Ampoules, sachets, suppositoires…')}
             {packCard('single', 'Une seule unité', 'Flacon, tube, sirop, pot…')}
             {presets.map((k) => (
-              <button key={k.id} type="button" onClick={() => setPk(fromPreset(pk, k))}
+              <button key={k.id} type="button" onClick={() => { setPk(fromPreset(pk, k)); if (k.unitName) up({ unitName: k.unitName }) }}
                 className={cx('rounded-xl p-3 text-left ring-1 transition', pk.presetId === k.id && pk.pack === k.kind ? 'ring-2 ring-primary bg-primary-50/50' : 'ring-slate-200 hover:ring-slate-300')}>
                 <span className="block text-sm font-medium text-navy">{k.name}</span>
                 <span className="block text-xs text-slate-500 mt-0.5">{packDescription(k)}</span>
@@ -196,14 +197,27 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
             </>}
             {pk.pack === 'boxUnits' && <Field label="Unités par boîte" className="w-36"><Input inputMode="numeric" value={pk.perBox || ''} onChange={(e) => setPk({ ...pk, perBox: int(e.target.value) })} /></Field>}
             {pk.pack === 'single' && (
-              <Field label="Vendu comme" className="w-40"><Select value={pk.single} onChange={(e) => setPk({ ...pk, single: e.target.value as UnitType })}><option value="unit">Unité (flacon, tube…)</option><option value="box">Boîte</option></Select></Field>
+              <Field label="Vendu comme" className="w-40"><Select value={pk.single} onChange={(e) => setPk({ ...pk, single: e.target.value as UnitType })}><option value="unit">{f.unitName ? unitTitle(nm, 'unit') : 'Unité (flacon, tube…)'}</option><option value="box">Boîte</option></Select></Field>
             )}
-            {pk.pack === 'custom' && <p className="text-xs text-slate-500">{units.map((u) => `${UNIT_LABEL[u.unitType]} = ${u.factorToBaseUnit}`).join(' · ')}</p>}
+            {pk.pack === 'custom' && <p className="text-xs text-slate-500">{units.map((u) => `${unitTitle(nm, u.unitType)} = ${u.factorToBaseUnit}`).join(' · ')}</p>}
             {units.length > 1 && (
-              <Field label="Vendu d'habitude à la" className="w-40"><Select value={def} onChange={(e) => setDefUnit(e.target.value as UnitType)}>{units.map((u) => <option key={u.unitType} value={u.unitType}>{UNIT_LABEL[u.unitType]}</option>)}</Select></Field>
+              <Field label="Vendu d'habitude à la" className="w-40"><Select value={def} onChange={(e) => setDefUnit(e.target.value as UnitType)}>{units.map((u) => <option key={u.unitType} value={u.unitType}>{unitTitle(nm, u.unitType)}</option>)}</Select></Field>
             )}
           </div>
-          {pk.pack === 'boxBlister' && <p className="mt-1 text-xs text-slate-500">Une boîte = {pk.blisters * pk.perBlister} unités.</p>}
+          {pk.pack === 'boxBlister' && <p className="mt-1 text-xs text-slate-500">Une boîte = {pk.blisters * pk.perBlister} {unitWord(nm, 'unit', 2)}.</p>}
+          {units.some((u) => u.unitType === 'unit') && (
+            <div className="mt-3">
+              <Field label="Nom de l'unité à la vente" hint="Affiché à la caisse et sur les tickets : « 2 ampoules », « 1 flacon »…" className="max-w-60">
+                <Input value={f.unitName} onChange={(e) => up({ unitName: e.target.value })} placeholder="unité" />
+              </Field>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {['comprimé', 'gélule', 'ampoule', 'flacon', 'tube', 'sachet', 'suppositoire', 'pièce'].map((w) => (
+                  <button key={w} type="button" onClick={() => up({ unitName: w })}
+                    className={cx('rounded-full px-2.5 py-0.5 text-xs ring-1', f.unitName === w ? 'bg-primary text-white ring-primary' : 'bg-white text-slate-600 ring-slate-200')}>{w}</button>
+                ))}
+              </div>
+            </div>
+          )}
           {product && detectPack(product.units).pack !== pk.pack && <p className="mt-1 text-xs text-amber-700">Le stock et l'historique de ce produit seront convertis automatiquement dans le nouveau conditionnement.</p>}
         </div>
 
@@ -214,11 +228,11 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
             <Input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="À définir" className="max-w-40 tabular" />
             <span className="text-sm text-slate-500">FC par</span>
             <Select value={pu} onChange={(e) => { const t = e.target.value as UnitType; if (num(price)) setPrice(String(Math.round(salePriceBase * factor(t)))); setPriceUnit(t) }} className="max-w-36">
-              {units.map((u) => <option key={u.unitType} value={u.unitType}>{UNIT_LABEL[u.unitType].toLowerCase()}</option>)}
+              {units.map((u) => <option key={u.unitType} value={u.unitType}>{unitWord(nm, u.unitType)}</option>)}
             </Select>
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            {num(price) > 0 ? units.filter((u) => u.unitType !== pu).map((u) => `${UNIT_LABEL[u.unitType]} : ${money(Math.round(salePriceBase * u.factorToBaseUnit))}`).join(' · ') : 'Sans prix, le produit ne pourra pas être vendu.'}
+            {num(price) > 0 ? units.filter((u) => u.unitType !== pu).map((u) => `${unitTitle(nm, u.unitType)} : ${money(Math.round(salePriceBase * u.factorToBaseUnit))}`).join(' · ') : 'Sans prix, le produit ne pourra pas être vendu.'}
           </p>
         </div>
 
@@ -229,9 +243,9 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
             <p className="text-xs text-slate-500">Pour la marchandise déjà présente, sans facture. Les nouveaux achats passent par les factures.</p>
             <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
               <Field label="Quantité"><Input inputMode="numeric" value={stock.qty} onChange={(e) => setStock({ ...stock, qty: e.target.value })} /></Field>
-              <Field label="En"><Select value={stockUnit} onChange={(e) => setStock({ ...stock, unit: e.target.value as UnitType })}>{units.map((u) => <option key={u.unitType} value={u.unitType}>{UNIT_LABEL_PLURAL[u.unitType]}</option>)}</Select></Field>
+              <Field label="En"><Select value={stockUnit} onChange={(e) => setStock({ ...stock, unit: e.target.value as UnitType })}>{units.map((u) => <option key={u.unitType} value={u.unitType}>{unitWord(nm, u.unitType, 2)}</option>)}</Select></Field>
               <Field label="Péremption" error={stock.qty && !stock.expiry ? 'Obligatoire' : undefined}><Input type="date" value={stock.expiry} onChange={(e) => setStock({ ...stock, expiry: e.target.value })} /></Field>
-              <Field label={`Prix d'achat / ${UNIT_LABEL[stockUnit].toLowerCase()}`}><Input inputMode="decimal" value={stock.cost} onChange={(e) => setStock({ ...stock, cost: e.target.value })} placeholder="FC" /></Field>
+              <Field label={`Prix d'achat / ${unitWord(nm, stockUnit)}`}><Input inputMode="decimal" value={stock.cost} onChange={(e) => setStock({ ...stock, cost: e.target.value })} placeholder="FC" /></Field>
             </div>
             {s.locations.filter((l) => l.active).length > 1 && (
               <Field label="Emplacement" className="mt-3 max-w-60"><Select value={stock.locationId} onChange={(e) => setStock({ ...stock, locationId: e.target.value })}>{s.locations.filter((l) => l.active).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</Select></Field>
@@ -243,7 +257,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
           <div className="rounded-2xl bg-slate-50 ring-1 ring-slate-200 p-4">
             <p className="text-sm font-medium text-navy"><Boxes className="inline size-4 mr-1.5 -mt-0.5" />Stock vendable</p>
             <p className="text-xs text-slate-500">Si le comptage en rayon est différent, tapez la quantité réelle.</p>
-            <Field label="Quantités saisies en" className="mt-3 max-w-48"><Select value={fixU} onChange={(e) => setFixUnit(e.target.value as UnitType)}>{units.map((u) => <option key={u.unitType} value={u.unitType}>{UNIT_LABEL_PLURAL[u.unitType]}</option>)}</Select></Field>
+            <Field label="Quantités saisies en" className="mt-3 max-w-48"><Select value={fixU} onChange={(e) => setFixUnit(e.target.value as UnitType)}>{units.map((u) => <option key={u.unitType} value={u.unitType}>{unitWord(nm, u.unitType, 2)}</option>)}</Select></Field>
             <div className="mt-3 space-y-2">
               {activeLocs.map((l) => {
                 const cur = currentAt(l.id)
@@ -291,7 +305,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
                   </div>
                 )}
               </Field>
-              <Field label={`Seuil d'alerte (en ${UNIT_LABEL_PLURAL[def]})`}>
+              <Field label={`Seuil d'alerte (en ${unitWord(nm, def, 2)})`}>
                 <Input inputMode="numeric" value={Math.round(f.threshold / factor(def)) || ''} onChange={(e) => up({ threshold: int(e.target.value) * factor(def) })} placeholder="0" />
               </Field>
               <label className="sm:col-span-2 flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={f.controlled} onChange={(e) => up({ controlled: e.target.checked })} className="size-4 accent-violet-600" /> <Lock className="size-4 text-violet-500" /> Produit contrôlé (traçabilité renforcée)</label>

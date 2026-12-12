@@ -15,6 +15,10 @@ export interface User {
   /** PBKDF2 (hex). Absent : le mot de passe sera choisi à la première connexion. */
   passwordHash?: string
   passwordSalt?: string
+  /** Droits supplémentaires accordés temporairement par le Responsable */
+  grants?: string[]
+  /** Fin des droits supplémentaires (ISO) ; absent = jusqu'à désactivation */
+  grantsUntil?: string
 }
 
 export interface ProductUnit {
@@ -38,6 +42,8 @@ export interface Product {
   barcodes: string[]
   aliases: string[]
   units: ProductUnit[]
+  /** Nom de l'unité de base à la vente (comprimé, ampoule, flacon…). Absent : « unité ». */
+  unitName?: string
   active: boolean
   createdAt: string
   updatedAt: string
@@ -54,6 +60,7 @@ export interface PackagingPreset {
   perBlister?: number
   perBox?: number
   single?: UnitType
+  unitName?: string
 }
 
 export interface Location { id: string; name: string; type: 'counter' | 'storage' | 'depot'; active: boolean }
@@ -75,6 +82,8 @@ export interface Lot {
   id: string
   productId: string
   invoiceId?: string
+  /** ligne de facture d'origine */
+  invoiceLineId?: string
   batchNumber?: string
   expiryDate: string // YYYY-MM-DD
   purchasePriceBase: number

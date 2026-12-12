@@ -3,16 +3,16 @@ import { Check, Pencil, Plus, Trash2 } from 'lucide-react'
 import { Button, Confirm, Field, Input, Modal, Select, Tabs, cx } from '../components/ui'
 import { act, useStore } from '../data/store'
 import { removeCategory, saveCatalogLists, saveCategory } from '../data/services'
-import { CATEGORY_COLORS, DEFAULT_FORMS, UNIT_LABEL } from '../domain/rules'
+import { CATEGORY_COLORS, DEFAULT_FORMS, unitWord } from '../domain/rules'
 import { uid } from '../domain/format'
 import type { PackagingPreset } from '../domain/types'
 
 type Tab = 'categories' | 'forms' | 'packs'
 
-export const packDescription = (k: Pick<PackagingPreset, 'kind' | 'blisters' | 'perBlister' | 'perBox' | 'single'>) =>
-  k.kind === 'boxBlister' ? `Boîte de ${k.blisters} plaquette(s) × ${k.perBlister} = ${(k.blisters ?? 0) * (k.perBlister ?? 0)} unités`
-    : k.kind === 'boxUnits' ? `Boîte de ${k.perBox} unités`
-      : `Vendu à la ${UNIT_LABEL[k.single ?? 'unit'].toLowerCase()}`
+export const packDescription = (k: Pick<PackagingPreset, 'kind' | 'blisters' | 'perBlister' | 'perBox' | 'single' | 'unitName'>) =>
+  k.kind === 'boxBlister' ? `Boîte de ${k.blisters} plaquette(s) × ${k.perBlister} = ${(k.blisters ?? 0) * (k.perBlister ?? 0)} ${unitWord(k, 'unit', 2)}`
+    : k.kind === 'boxUnits' ? `Boîte de ${k.perBox} ${unitWord(k, 'unit', 2)}`
+      : k.single === 'box' ? 'Vendu à la boîte' : `Vendu à l'unité (${unitWord(k, 'unit')})`
 
 export function Swatches({ value, onChange }: { value: string; onChange: (c: string) => void }) {
   return (
@@ -151,6 +151,9 @@ function PacksTab() {
             {k.kind === 'boxUnits' && <Field label="Unités / boîte" className="w-32"><Input inputMode="numeric" value={k.perBox || ''} onChange={(e) => set(i, { perBox: n(e.target.value) })} /></Field>}
             {k.kind === 'single' && <Field label="Vendu comme" className="w-40"><Select value={k.single ?? 'unit'} onChange={(e) => set(i, { single: e.target.value as 'unit' | 'box' })}><option value="unit">Unité</option><option value="box">Boîte</option></Select></Field>}
           </div>
+          {!(k.kind === 'single' && k.single === 'box') && (
+            <Field label="Nom de l'unité (facultatif)" className="max-w-60"><Input value={k.unitName ?? ''} onChange={(e) => set(i, { unitName: e.target.value })} placeholder="ampoule, comprimé, flacon…" /></Field>
+          )}
           <p className="text-xs text-slate-500">{packDescription(k)}</p>
         </div>
       ))}

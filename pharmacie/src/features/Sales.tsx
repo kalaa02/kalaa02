@@ -6,7 +6,7 @@ import { Badge, Button, Card, Confirm, Empty, Field, Input, Modal, PageHeader, S
 import { act, useStore } from '../data/store'
 import { customerReturn, reverseSale } from '../data/services'
 import { productLabel, useCan } from '../data/selectors'
-import { UNIT_LABEL, dayOf, todayISO } from '../domain/rules'
+import { unitWord, dayOf, todayISO } from '../domain/rules'
 import { dateTimeFr, money } from '../domain/format'
 import { ReceiptModal } from './Pos'
 
@@ -91,7 +91,7 @@ export function Sales() {
                         <span className="font-medium text-navy">{productLabel(p)}</span>
                         <span className="font-semibold tabular">{money(i.lineTotal)}</span>
                       </div>
-                      <p className="text-xs text-slate-500">{Math.abs(i.saleQty)} {UNIT_LABEL[i.saleUnit].toLowerCase()} × {money(i.unitPrice)} = {Math.abs(i.baseQty)} u.</p>
+                      <p className="text-xs text-slate-500">{Math.abs(i.saleQty)} {unitWord(p, i.saleUnit, Math.abs(i.saleQty))} × {money(i.unitPrice)} = {Math.abs(i.baseQty)} u.</p>
                       <div className="mt-1 flex flex-wrap gap-1">
                         {i.allocations.map((a) => <span key={a.lotId} className="text-[11px] rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">Lot {s.lots.find((l) => l.id === a.lotId)?.batchNumber} · {a.quantityBase} u.</span>)}
                         {returned > 0 && <Badge tone="warning">{returned} u. retournées</Badge>}

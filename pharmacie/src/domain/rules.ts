@@ -40,6 +40,29 @@ export function unitPrice(product: Product, unit: UnitType): number {
 }
 
 /** Décompose une quantité canonique en boîtes / plaquettes / unités pour l'affichage. */
+const plural = (w: string) => (/[sxz]$/i.test(w) ? w : /(au|eu)$/i.test(w) ? w + 'x' : w + 's')
+/** Nom d'une unité pour un produit, en minuscules (« comprimé », « ampoules »…). */
+export function unitWord(p: Pick<Product, 'unitName'> | undefined, t: UnitType, n = 1): string {
+  const custom = t === 'unit' && p?.unitName?.trim() ? p.unitName.trim().toLowerCase() : ''
+  if (custom) return n > 1 ? plural(custom) : custom
+  return n > 1 ? UNIT_LABEL_PLURAL[t] : UNIT_LABEL[t].toLowerCase()
+}
+/** Même chose avec majuscule, pour les listes et boutons. */
+export const unitTitle = (p: Pick<Product, 'unitName'> | undefined, t: UnitType, n = 1) => { const w = unitWord(p, t, n); return w[0].toUpperCase() + w.slice(1) }
+/** Nom d'unité proposé selon la forme. */
+export function suggestUnitName(form: string): string {
+  const f = form.toLowerCase()
+  if (/compr/.test(f)) return 'comprimé'
+  if (/g[ée]lule|caps/.test(f)) return 'gélule'
+  if (/inject|ampoule/.test(f)) return 'ampoule'
+  if (/sirop|solution|gouttes|suspension/.test(f)) return 'flacon'
+  if (/cr[èe]me|pommade|gel/.test(f)) return 'tube'
+  if (/suppo/.test(f)) return 'suppositoire'
+  if (/ovule/.test(f)) return 'ovule'
+  if (/sachet|poudre/.test(f)) return 'sachet'
+  return ''
+}
+
 export function describeQty(product: Product, base: number): string {
   if (base === 0) return '0'
   const sign = base < 0 ? '-' : ''
@@ -49,7 +72,7 @@ export function describeQty(product: Product, base: number): string {
   for (const u of ordered) {
     const n = Math.floor(rest / u.factorToBaseUnit)
     if (n > 0) {
-      parts.push(`${n} ${n > 1 ? UNIT_LABEL_PLURAL[u.unitType] : UNIT_LABEL[u.unitType].toLowerCase()}`)
+      parts.push(`${n} ${unitWord(product, u.unitType, n)}`)
       rest -= n * u.factorToBaseUnit
     }
   }

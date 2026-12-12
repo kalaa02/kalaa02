@@ -8,7 +8,7 @@ import { act, useStore } from '../data/store'
 import { createJournalSale, previewSale } from '../data/services'
 import { productLabel, useCan } from '../data/selectors'
 import { matchProduct, parseJournal } from '../domain/journalText'
-import { UNIT_LABEL, dayOf, todayISO, unitPrice } from '../domain/rules'
+import { unitTitle, dayOf, todayISO, unitPrice } from '../domain/rules'
 import { dateFr, money, uid } from '../domain/format'
 import type { Product, UnitType } from '../domain/types'
 import { readInvoiceFiles } from '../utils/ocr'
@@ -173,7 +173,7 @@ export function Journal() {
                             {products.map((x) => <option key={x.id} value={x.id}>{productLabel(x)}</option>)}
                           </Select>
                         </Field>
-                        <Field label="Unité" className="md:col-span-3"><Select value={r.unit} onChange={(e) => up(r.key, { unit: e.target.value as UnitType })}>{(p?.units ?? [{ unitType: 'unit' as UnitType }]).map((u) => <option key={u.unitType} value={u.unitType}>{UNIT_LABEL[u.unitType]}</option>)}</Select></Field>
+                        <Field label="Unité" className="md:col-span-3"><Select value={r.unit} onChange={(e) => up(r.key, { unit: e.target.value as UnitType })}>{(p?.units ?? [{ unitType: 'unit' as UnitType }]).map((u) => <option key={u.unitType} value={u.unitType}>{unitTitle(p, u.unitType)}</option>)}</Select></Field>
                         <Field label="Qté" className="md:col-span-2"><Input type="number" min={1} value={r.qty || ''} onChange={(e) => up(r.key, { qty: Number(e.target.value), readConfidence: 1 })} /></Field>
                         <Field label="Montant (FC)" className="md:col-span-2"><Input type="number" min={0} value={r.amount || ''} onChange={(e) => up(r.key, { amount: Number(e.target.value), readConfidence: 1 })} /></Field>
                         <div className="md:col-span-1 flex justify-end"><Button variant="ghost" onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))} aria-label="Supprimer la ligne"><Trash2 className="size-4" /></Button></div>
