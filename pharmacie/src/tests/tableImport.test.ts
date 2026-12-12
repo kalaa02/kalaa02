@@ -184,3 +184,42 @@ describe('changement de conditionnement', () => {
     expect(() => S.saveProduct(s, ctx, { ...p, units: [{ unitType: 'box', factorToBaseUnit: 1, isDefaultSaleUnit: true }] }, p.id)).toThrow(/déjà du stock/)
   })
 })
+
+describe('péremption dès la création du produit', () => {
+  it('import : un même produit sur deux lignes = un produit, deux lots ; date seule = correction', () => {
+    const { s, ctx, loc } = setup()
+    const { pv, res } = run(s, ctx, 'products', [
+      ['Produit', 'Dosage', 'Prix de vente', 'Stock actuel', 'Péremption'],
+      ['Amoxicilline', '500 mg', 300, 4, '31/03/2027'],
+      ['Amoxicilline', '500 mg', 300, 6, '30/06/2028'],
+    ], loc)
+    expect(pv[1].messages[0]).toMatch(/Même produit que la ligne 2/)
+    res()
+    expect(s.products).toHaveLength(1)
+    const lots = s.lots.filter((l) => l.productId === s.products[0].id)
+    expect(lots.map((l) => l.expiryDate).sort()).toEqual(['2027-03-31', '2028-06-30'])
+    // deuxième import : un autre produit avec un seul lot, date corrigée sans quantité
+    run(s, ctx, 'products', [['Produit', 'Stock actuel', 'Péremption'], ['Ibuprofène', 5, '31/01/2027']], loc).res()
+    const r2 = run(s, ctx, 'products', [['Produit', 'Péremption'], ['Ibuprofène', '28/02/2029']], loc)
+    expect(r2.pv[0].messages.join()).toMatch(/Péremption du stock changée/)
+    r2.res()
+    const ibu = s.products.find((p) => p.name === 'Ibuprofène')!
+    expect(s.lots.find((l) => l.productId === ibu.id)!.expiryDate).toBe('2029-02-28')
+  })
+  it("un opérateur qui a le droit « Produits & prix » saisit le stock et la date d'un nouveau produit, pas d'un produit existant", () => {
+    const { s, ctx, loc } = setup()
+    const op = { id: 'u_op', displayName: 'Op', email: 'op@t.cd', role: 'operator' as const, active: true, authProvider: 'password' as const, createdAt: ctx.now }
+    s.users.push(op)
+    S.setUserGrants(s, ctx, op.id, ['catalog.edit'])
+    const octx = { ...ctx, actor: op }
+    const p = S.saveProduct(s, octx, { name: 'Vitamine C', dosage: '', form: 'Comprimé', categoryId: s.categories[0].id, salePriceBase: 50, threshold: 0, controlled: false, barcodes: [], aliases: [], units: [{ unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: true }] })
+    S.addOpeningStock(s, octx, { productId: p.id, quantityBase: 10, expiryDate: '2028-01-31', purchasePriceBase: 20, locationId: loc })
+    S.addOpeningStock(s, octx, { productId: p.id, quantityBase: 5, expiryDate: '2029-01-31', purchasePriceBase: 20, locationId: loc }) // même opération
+    expect(sellableQty(p.id, s.balances, s.lots)).toBe(15)
+    const later = { ...octx, now: new Date(Date.now() + 60000).toISOString() }
+    expect(() => S.addOpeningStock(s, later, { productId: p.id, quantityBase: 5, expiryDate: '2029-01-31', purchasePriceBase: 20, locationId: loc })).toThrow(/droits/)
+    const r = run(s, later, 'products', [['Produit', 'Stock actuel', 'Péremption'], ['Vitamine C', 3, '31/12/2029']], loc)
+    expect(r.res().detail.join()).toMatch(/stock non ajouté/)
+    expect(sellableQty(p.id, s.balances, s.lots)).toBe(15)
+  })
+})

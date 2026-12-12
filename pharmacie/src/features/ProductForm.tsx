@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { AlertTriangle, Boxes, Camera, ChevronDown, Lock, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, Boxes, CalendarClock, Camera, ChevronDown, Lock, Plus, Trash2 } from 'lucide-react'
 import { Button, Field, Input, Modal, Select, cx } from '../components/ui'
 import { CameraScanner } from '../components/CameraScanner'
 import { act, getState, useStore } from '../data/store'
-import { addOpeningStock, findDuplicates, saveCatalogLists, saveCategory, saveProduct, setSellableStock, type ProductInput } from '../data/services'
+import { addOpeningStock, findDuplicates, saveCatalogLists, saveCategory, saveProduct, setSellableStock, updateLotInfo, type ProductInput } from '../data/services'
+import { LotInfoModal } from './ProductDetail'
 import { productLabel, useCan } from '../data/selectors'
 import { CATEGORY_COLORS, DEFAULT_FORMS, describeQty, isExpired, sellableQty, suggestUnitName, unitTitle, unitWord } from '../domain/rules'
 import { money } from '../domain/format'
@@ -76,10 +77,21 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   const salePriceBase = num(price) / factor(pu)
 
   // Stock déjà en rayon (nouveau produit uniquement)
-  const canStock = !product && can('stock.adjust')
-  const [stock, setStock] = useState({ qty: '', unit: 'box' as UnitType, expiry: '', cost: '', locationId: s.settings.defaultSaleLocationId })
+  // à la création : le droit de créer le produit suffit pour saisir son stock de départ et ses péremptions
+  const canStock = !product && (can('stock.adjust') || can('catalog.edit'))
+  const emptyRow = { qty: '', expiry: '', cost: '' }
+  const [stock, setStock] = useState({ unit: 'box' as UnitType, locationId: s.settings.defaultSaleLocationId, rows: [emptyRow] })
   const stockUnit = units.some((u) => u.unitType === stock.unit) ? stock.unit : units[0].unitType
-  const stockQty = int(stock.qty) * factor(stockUnit)
+  const stockRows = stock.rows.map((x) => ({ ...x, base: int(x.qty) * factor(stockUnit) }))
+  const stockQty = stockRows.reduce((a, x) => a + x.base, 0)
+  const setRow = (i: number, patch: Partial<typeof emptyRow>) => setStock({ ...stock, rows: stock.rows.map((x, k) => (k === i ? { ...x, ...patch } : x)) })
+
+  // à la modification : dates de péremption des lots en stock
+  const editLots = product ? s.lots.filter((l) => l.productId === product.id && l.status === 'active')
+    .map((l) => ({ l, qty: s.balances.filter((b) => b.lotId === l.id).reduce((a, b) => a + b.quantityBase, 0) }))
+    .filter((x) => x.qty > 0).sort((a, b) => a.l.expiryDate.localeCompare(b.l.expiryDate)) : []
+  const [lotDates, setLotDates] = useState<Record<string, string>>({})
+  const [splitLotId, setSplitLotId] = useState<string | null>(null)
 
   // Correction du stock vendable (produit existant)
   const canFix = !!product && can('stock.adjust')
@@ -102,7 +114,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   const up = (patch: Partial<typeof f>) => setF((x) => ({ ...x, ...patch }))
   const dups = useMemo(() => (f.name.length > 2 ? findDuplicates(getState(), `${f.name} ${f.dosage}`, f.barcodes.filter(Boolean), product?.id) : []), [f.name, f.dosage, f.barcodes, product?.id])
 
-  const stockError = canStock && stock.qty ? (!stock.expiry ? 'Indiquez la date de péremption.' : stockQty <= 0 ? 'Quantité invalide.' : '') : ''
+  const stockError = canStock && stockRows.some((x) => x.qty && !x.expiry) ? 'Indiquez la date de péremption.' : ''
   const invalid = !f.name.trim() || (dups.length > 0 && !product && !ack) || !!stockError || !!fixError || (newCat !== null && !newCat.trim())
 
   const save = (again: boolean) => {
@@ -114,13 +126,14 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
       const saved = saveProduct(d, c, input, product?.id)
       if (canFix) for (const { l, target } of targets)
         setSellableStock(d, c, { productId: saved.id, locationId: l.id, targetBase: target, reason: fixInfo.reason || 'Correction depuis la fiche produit', expiryDate: fixInfo.expiry || undefined })
-      if (canStock && stockQty > 0)
-        addOpeningStock(d, c, { productId: saved.id, quantityBase: stockQty, expiryDate: stock.expiry, purchasePriceBase: num(stock.cost) / factor(stockUnit), locationId: stock.locationId })
+      if (canStock) for (const x of stockRows) if (x.base > 0)
+        addOpeningStock(d, c, { productId: saved.id, quantityBase: x.base, expiryDate: x.expiry, purchasePriceBase: num(x.cost || stockRows.find((y) => y.cost)?.cost || '') / factor(stockUnit), locationId: stock.locationId })
+      for (const { l } of editLots) if (lotDates[l.id] && lotDates[l.id] !== l.expiryDate) updateLotInfo(d, c, l.id, { expiryDate: lotDates[l.id] })
       return saved
     }, { success: product ? (targets.length ? 'Produit et stock mis à jour.' : 'Produit mis à jour.') : stockQty > 0 ? 'Produit créé avec son stock.' : 'Produit créé.' })
     if (!p) return
     if (again) {
-      setF(fresh()); setNewCat(null); setNewForm(null); setPrice(''); setStock((x) => ({ ...x, qty: '', expiry: '', cost: '' })); setAck(false)
+      setF(fresh()); setNewCat(null); setNewForm(null); setPrice(''); setStock((x) => ({ ...x, rows: [emptyRow] })); setAck(false)
       onSaved?.(p.id)
     } else { onClose(); onSaved?.(p.id) }
   }
@@ -236,20 +249,44 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
           </p>
         </div>
 
-        {/* 4. Stock en rayon */}
+        {/* 4. Stock en rayon et péremptions */}
         {canStock && (
           <div className="rounded-2xl bg-slate-50 ring-1 ring-slate-200 p-4">
-            <p className="text-sm font-medium text-navy">Stock déjà en rayon <span className="font-normal text-slate-500">(facultatif)</span></p>
-            <p className="text-xs text-slate-500">Pour la marchandise déjà présente, sans facture. Les nouveaux achats passent par les factures.</p>
-            <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <Field label="Quantité"><Input inputMode="numeric" value={stock.qty} onChange={(e) => setStock({ ...stock, qty: e.target.value })} /></Field>
-              <Field label="En"><Select value={stockUnit} onChange={(e) => setStock({ ...stock, unit: e.target.value as UnitType })}>{units.map((u) => <option key={u.unitType} value={u.unitType}>{unitWord(nm, u.unitType, 2)}</option>)}</Select></Field>
-              <Field label="Péremption" error={stock.qty && !stock.expiry ? 'Obligatoire' : undefined}><Input type="date" value={stock.expiry} onChange={(e) => setStock({ ...stock, expiry: e.target.value })} /></Field>
-              <Field label={`Prix d'achat / ${unitWord(nm, stockUnit)}`}><Input inputMode="decimal" value={stock.cost} onChange={(e) => setStock({ ...stock, cost: e.target.value })} placeholder="FC" /></Field>
+            <p className="text-sm font-medium text-navy">Stock en rayon et date de péremption <span className="font-normal text-slate-500">(facultatif)</span></p>
+            <p className="text-xs text-slate-500">Pour la marchandise déjà présente. Deux dates de péremption ? Ajoutez une ligne par date.</p>
+            <div className="mt-3 flex flex-wrap gap-3">
+              <Field label="Quantités en" className="w-36"><Select value={stockUnit} onChange={(e) => setStock({ ...stock, unit: e.target.value as UnitType })}>{units.map((u) => <option key={u.unitType} value={u.unitType}>{unitWord(nm, u.unitType, 2)}</option>)}</Select></Field>
+              {s.locations.filter((l) => l.active).length > 1 && (
+                <Field label="Emplacement" className="w-44"><Select value={stock.locationId} onChange={(e) => setStock({ ...stock, locationId: e.target.value })}>{s.locations.filter((l) => l.active).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</Select></Field>
+              )}
             </div>
-            {s.locations.filter((l) => l.active).length > 1 && (
-              <Field label="Emplacement" className="mt-3 max-w-60"><Select value={stock.locationId} onChange={(e) => setStock({ ...stock, locationId: e.target.value })}>{s.locations.filter((l) => l.active).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</Select></Field>
-            )}
+            <div className="mt-3 space-y-2">
+              {stock.rows.map((x, i) => (
+                <div key={i} className="grid grid-cols-[5rem_1fr_6.5rem_auto] items-end gap-2">
+                  <Field label={i === 0 ? 'Quantité' : ''}><Input inputMode="numeric" value={x.qty} onChange={(e) => setRow(i, { qty: e.target.value })} aria-label={`Quantité ${i + 1}`} /></Field>
+                  <Field label={i === 0 ? 'Péremption' : ''} error={x.qty && !x.expiry ? 'Obligatoire' : undefined}><Input type="date" value={x.expiry} onChange={(e) => setRow(i, { expiry: e.target.value })} aria-label={`Péremption ${i + 1}`} /></Field>
+                  <Field label={i === 0 ? `Achat / ${unitWord(nm, stockUnit)}` : ''}><Input inputMode="decimal" value={x.cost} onChange={(e) => setRow(i, { cost: e.target.value })} placeholder="FC" aria-label={`Prix d'achat ${i + 1}`} /></Field>
+                  {stock.rows.length > 1 ? <Button type="button" variant="ghost" aria-label="Retirer cette date" onClick={() => setStock({ ...stock, rows: stock.rows.filter((_, k) => k !== i) })}><Trash2 className="size-4" /></Button> : <span className="w-10" />}
+                </div>
+              ))}
+            </div>
+            <Button type="button" size="sm" variant="secondary" icon={Plus} className="mt-2" onClick={() => setStock({ ...stock, rows: [...stock.rows, emptyRow] })}>Autre date de péremption</Button>
+            {stockQty > 0 && <p className="mt-2 text-xs text-slate-500">Total : {stockQty} {unitWord(nm, 'unit', 2)}{stock.rows.length > 1 ? ` en ${stockRows.filter((x) => x.base > 0).length} lots` : ''}.</p>}
+          </div>
+        )}
+
+        {product && editLots.length > 0 && can('lot.edit') && (
+          <div className="rounded-2xl bg-slate-50 ring-1 ring-slate-200 p-4">
+            <p className="text-sm font-medium text-navy"><CalendarClock className="inline size-4 mr-1.5 -mt-0.5" />Dates de péremption</p>
+            <div className="mt-2 space-y-2">
+              {editLots.map(({ l, qty }) => (
+                <div key={l.id} className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="w-40 text-slate-600">{describeQty(product, qty)}{l.batchNumber && <span className="block text-xs text-slate-400">lot {l.batchNumber}</span>}</span>
+                  <Input type="date" value={lotDates[l.id] ?? l.expiryDate} onChange={(e) => setLotDates({ ...lotDates, [l.id]: e.target.value })} className="!w-44" aria-label={`Péremption du lot ${l.batchNumber ?? ''}`} />
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setSplitLotId(l.id)}>Une partie a une autre date</Button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -328,6 +365,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
           )}
         </div>
       </div>
+      {splitLotId && <LotInfoModal lotId={splitLotId} initialMode="split" onClose={() => setSplitLotId(null)} />}
       {manage && <CatalogSettings onClose={() => setManage(false)} initialTab="packs" />}
       <CameraScanner open={scan} onClose={() => setScan(false)} onCode={(c) => up({ barcodes: [c, ...f.barcodes.slice(1)] })} />
     </Modal>

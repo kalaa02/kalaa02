@@ -188,8 +188,10 @@ function rescaleProduct(s: AppState, ctx: Ctx, p: Product, k: number) {
 
 /** Stock déjà présent en rayon (sans facture) : crée un lot et une entrée « Stock initial ». */
 export function addOpeningStock(s: AppState, ctx: Ctx, a: { productId: string; quantityBase: number; expiryDate: string; purchasePriceBase: number; locationId: string; batchNumber?: string }) {
-  authorize(s, ctx, 'stock.adjust')
   const p = getProduct(s, a.productId)
+  // Stock de départ d'un produit encore jamais mouvementé (création, import) : le droit de créer des produits suffit.
+  const fresh = !s.movements.some((m) => m.productId === p.id && m.createdAt !== ctx.now)
+  if (!(fresh && can(s, ctx.actor, 'catalog.edit'))) authorize(s, ctx, 'stock.adjust')
   if (!(a.quantityBase > 0) || !Number.isInteger(a.quantityBase)) throw new DomainError('VALIDATION_ERROR', 'Quantité de stock invalide.')
   if (!/^\d{4}-\d{2}-\d{2}$/.test(a.expiryDate)) throw new DomainError('VALIDATION_ERROR', 'La date de péremption est obligatoire pour entrer du stock.')
   if (!(a.purchasePriceBase >= 0)) throw new DomainError('VALIDATION_ERROR', "Prix d'achat invalide.")
