@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { Archive, ArrowLeftRight, Boxes, CalendarClock, Download, History, MapPin, Warehouse, Store } from 'lucide-react'
+import { Archive, ArrowLeftRight, Boxes, CalendarClock, Download, History, MapPin, Pencil, Warehouse, Store } from 'lucide-react'
 import { Badge, Button, Card, Confirm, Empty, PageHeader, Select, Table, Tabs, cx } from '../components/ui'
 import { act, useStore } from '../data/store'
 import { MOVEMENT_LABEL, archiveExpiredLots } from '../data/services'
@@ -8,7 +8,7 @@ import { productLabel, useCan } from '../data/selectors'
 import { daysUntil, describeQty, isExpired } from '../domain/rules'
 import { compactMoney, dateFr, dateTimeFr, money, relativeDays } from '../domain/format'
 import { downloadCsv } from '../utils/export'
-import { StockActionModal } from './ProductDetail'
+import { LotInfoModal, StockActionModal } from './ProductDetail'
 
 type View = 'emplacements' | 'peremption' | 'mouvements'
 
@@ -21,6 +21,7 @@ export function Stock() {
   const [moveType, setMoveType] = useState('')
   const [archive, setArchive] = useState(false)
   const [transfer, setTransfer] = useState<{ lotId: string; locationId: string } | null>(null)
+  const [lotEdit, setLotEdit] = useState<string | null>(null)
 
   const prod = useMemo(() => new Map(s.products.map((p) => [p.id, p])), [s.products])
   const lotMap = useMemo(() => new Map(s.lots.map((l) => [l.id, l])), [s.lots])
@@ -100,7 +101,7 @@ export function Stock() {
                 <td className="px-4 py-2.5 text-slate-600">{s.locations.find((l) => l.id === b.locationId)?.name}</td>
                 <td className="px-4 py-2.5 tabular"><b className="text-navy">{b.quantityBase}</b> <span className="text-xs text-slate-400">{describeQty(p, b.quantityBase)}</span></td>
                 <td className="px-4 py-2.5 tabular text-slate-600">{money(b.quantityBase * lot.purchasePriceBase)}</td>
-                <td className="px-4 py-2.5 text-right">{can('stock.transfer') && <Button size="sm" variant="ghost" title="Transférer" onClick={() => setTransfer({ lotId: lot.id, locationId: b.locationId })}><ArrowLeftRight className="size-4" /></Button>}</td>
+                <td className="px-4 py-2.5 text-right whitespace-nowrap">{can('lot.edit') && <Button size="sm" variant="ghost" title="Modifier la péremption" onClick={() => setLotEdit(lot.id)}><Pencil className="size-4" /></Button>}{can('stock.transfer') && <Button size="sm" variant="ghost" title="Transférer" onClick={() => setTransfer({ lotId: lot.id, locationId: b.locationId })}><ArrowLeftRight className="size-4" /></Button>}</td>
               </tr>
             ))}
           </Table>
@@ -118,7 +119,7 @@ export function Stock() {
                     <div><p className="font-semibold text-navy">{productLabel(p)}</p><p className="text-xs text-slate-500 font-mono">Lot {l.batchNumber}</p></div>
                     <Badge tone={tone}>{relativeDays(d)}</Badge>
                   </div>
-                  <div className="mt-3 flex justify-between text-sm"><span className="text-slate-500">{dateFr(l.expiryDate)}</span><span className="font-semibold tabular">{qty} u. · {money(qty * l.purchasePriceBase)}</span></div>
+                  <div className="mt-3 flex justify-between text-sm"><span className="text-slate-500 flex items-center gap-1">{dateFr(l.expiryDate)}{can('lot.edit') && <button type="button" title="Modifier la péremption" onClick={(e) => { e.preventDefault(); setLotEdit(l.id) }} className="text-primary"><Pencil className="size-3.5" /></button>}</span><span className="font-semibold tabular">{qty} u. · {money(qty * l.purchasePriceBase)}</span></div>
                 </Link>
               )
             })}
@@ -145,6 +146,7 @@ export function Stock() {
       <Confirm open={archive} onClose={() => setArchive(false)} danger title="Archiver les lots périmés ?" confirmLabel="Archiver"
         text="Les quantités périmées sortent du stock par un mouvement « Archivage périmé ». L'historique des lots est conservé."
         onConfirm={() => { act((d, c) => archiveExpiredLots(d, c), { success: 'Lots périmés archivés.' }); setArchive(false) }} />
+      {lotEdit && <LotInfoModal lotId={lotEdit} onClose={() => setLotEdit(null)} />}
       {transfer && <StockActionModal action={{ kind: 'transfer', ...transfer }} onClose={() => setTransfer(null)} />}
     </div>
   )

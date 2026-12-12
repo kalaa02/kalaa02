@@ -14,6 +14,7 @@ type Capability =
   | 'sale.create' | 'sale.noStock' | 'sale.reverse' | 'return.validate' | 'invoice.create' | 'invoice.validate'
   | 'stock.adjust' | 'stock.transfer' | 'inventory.count' | 'inventory.close' | 'users.manage' | 'catalog.edit'
   | 'reports.view' | 'backup.restore' | 'expense.create' | 'cash.close' | 'settings.edit' | 'controlled.view'
+  | 'invoice.edit' | 'lot.edit'
 
 const MATRIX: Record<Capability, Role[]> = {
   'sale.create': ['manager', 'operator'],
@@ -34,10 +35,36 @@ const MATRIX: Record<Capability, Role[]> = {
   'cash.close': ['manager'],
   'settings.edit': ['manager'],
   'controlled.view': ['manager'],
+  'invoice.edit': ['manager'],
+  'lot.edit': ['manager', 'operator'],
+}
+
+/** Droits que le Responsable peut accorder momentanément à un opérateur. */
+export const GRANTABLE: { cap: Capability; label: string; text: string }[] = [
+  { cap: 'catalog.edit', label: 'Produits & prix', text: 'Créer et modifier les produits, prix, catégories, formes et conditionnements' },
+  { cap: 'invoice.validate', label: 'Valider les factures', text: 'Valider les factures fournisseurs et enregistrer les paiements' },
+  { cap: 'invoice.edit', label: 'Corriger les factures validées', text: 'Modifier fournisseur, numéro, date, lignes, quantités, prix et lots' },
+  { cap: 'stock.adjust', label: 'Corriger le stock', text: 'Ajustements, stock vendable, retours fournisseur, archivage des périmés' },
+  { cap: 'sale.reverse', label: 'Annuler des ventes', text: 'Annuler une vente enregistrée' },
+  { cap: 'return.validate', label: 'Retours clients', text: 'Enregistrer un retour de client' },
+  { cap: 'sale.noStock', label: 'Vendre sans stock', text: 'Vendre un produit dont le stock affiché est insuffisant' },
+  { cap: 'cash.close', label: 'Clôturer la caisse', text: 'Clôture du jour et annulation de dépenses' },
+  { cap: 'inventory.close', label: 'Clôturer un inventaire', text: 'Appliquer les écarts d’inventaire au stock' },
+  { cap: 'reports.view', label: 'Voir les rapports', text: 'Chiffre d’affaires, marges et rapports' },
+  { cap: 'controlled.view', label: 'Produits contrôlés', text: 'Voir le registre des produits contrôlés' },
+]
+export type { Capability }
+
+/** Droits supplémentaires encore valides pour cet utilisateur. */
+export function activeGrants(user: User | undefined, now = new Date().toISOString()): string[] {
+  if (!user?.grants?.length) return []
+  if (user.grantsUntil && user.grantsUntil <= now) return []
+  return user.grants
 }
 
 export function can(s: AppState, user: User | undefined, cap: Capability): boolean {
   if (!user || !user.active) return false
+  if (user.role === 'operator' && GRANTABLE.some((g) => g.cap === cap) && activeGrants(user).includes(cap)) return true
   if (cap === 'invoice.validate' && user.role === 'operator') return s.settings.operatorCanValidateInvoice
   if (cap === 'reports.view' && user.role === 'operator') return s.settings.operatorCanSeeReports
   return MATRIX[cap]?.includes(user.role) ?? false
@@ -82,7 +109,7 @@ function guardOp(s: AppState, operationId: string) {
 // ---------- Catalogue ----------
 export interface ProductInput {
   name: string; dosage: string; form: string; categoryId: string; salePriceBase: number; threshold: number
-  controlled: boolean; barcodes: string[]; aliases: string[]
+  controlled: boolean; barcodes: string[]; aliases: string[]; unitName?: string
   units: { unitType: UnitType; factorToBaseUnit: number; isDefaultSaleUnit: boolean }[]
 }
 
@@ -450,7 +477,7 @@ export function archiveExpiredLots(s: AppState, ctx: Ctx): number {
 // ---------- Achats ----------
 export interface InvoiceDraft {
   supplierId: string; invoiceNumber: string; invoiceDate: string; locationId: string; declaredTotal: number
-  lines: Omit<InvoiceLine, 'id'>[]; fromOcr?: boolean; discount?: number; paidOnReceipt?: number; notes?: string[]
+  lines: (Omit<InvoiceLine, 'id'> & { id?: string })[]; fromOcr?: boolean; discount?: number; paidOnReceipt?: number; notes?: string[]
 }
 
 export const invoiceGross = (lines: { quantityBase: number; purchasePriceBase: number }[]) =>
@@ -501,7 +528,7 @@ export function validateInvoice(s: AppState, ctx: Ctx, id: string): Invoice {
   const ratio = gross > 0 ? inv.total / gross : 1
   for (const l of inv.lines) {
     const cost = Math.round(l.purchasePriceBase * ratio * 100) / 100
-    const lot = { id: uid('lot_'), productId: l.productId, invoiceId: inv.id, batchNumber: l.batchNumber, expiryDate: l.expiryDate, purchasePriceBase: cost, status: 'active' as const, createdAt: ctx.now }
+    const lot = { id: uid('lot_'), productId: l.productId, invoiceId: inv.id, invoiceLineId: l.id, batchNumber: l.batchNumber, expiryDate: l.expiryDate, purchasePriceBase: cost, status: 'active' as const, createdAt: ctx.now }
     s.lots.push(lot)
     move(s, ctx, { productId: l.productId, lotId: lot.id, locationId: inv.locationId, type: 'purchase_in', quantityDeltaBase: l.quantityBase, sourceType: 'invoice', sourceId: inv.id })
     const last = s.priceHistory.find((h) => h.productId === l.productId && h.priceType === 'purchase')
@@ -515,6 +542,111 @@ export function validateInvoice(s: AppState, ctx: Ctx, id: string): Invoice {
   inv.validatedAt = ctx.now
   audit(s, ctx, 'invoice.validate', 'invoice', inv.id, { total: inv.total, lines: inv.lines.length, fromOcr: !!inv.fromOcr })
   return inv
+}
+
+/**
+ * Correction d'une facture déjà validée : en-tête, lignes (produit, quantité, coût, péremption, lot),
+ * ajout ou suppression de lignes. Le stock est corrigé par des mouvements tracés.
+ */
+export function editValidatedInvoice(s: AppState, ctx: Ctx, id: string, d: InvoiceDraft): Invoice {
+  authorize(s, ctx, 'invoice.edit')
+  const inv = s.invoices.find((x) => x.id === id)
+  if (!inv) throw new DomainError('NOT_FOUND', 'Facture introuvable.')
+  if (inv.status !== 'validated') throw new DomainError('VALIDATION_ERROR', 'Cette facture est un brouillon : enregistrez-la normalement.')
+  if (!d.invoiceNumber.trim() || !d.supplierId) throw new DomainError('VALIDATION_ERROR', 'Numéro et fournisseur obligatoires.')
+  if (d.lines.length === 0) throw new DomainError('VALIDATION_ERROR', 'Une facture validée doit garder au moins une ligne.')
+  if ((d.discount ?? 0) < 0) throw new DomainError('VALIDATION_ERROR', 'La remise ne peut pas être négative.')
+  for (const l of d.lines) {
+    if (!l.productId || !s.products.some((p) => p.id === l.productId)) throw new DomainError('VALIDATION_ERROR', `Ligne « ${l.rawName ?? '?'} » : produit non associé.`)
+    if (!(l.quantityBase > 0) || !Number.isInteger(l.quantityBase) || !(l.purchasePriceBase >= 0)) throw new DomainError('VALIDATION_ERROR', 'Quantités et coûts doivent être positifs.')
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(l.expiryDate)) throw new DomainError('VALIDATION_ERROR', 'Chaque ligne doit avoir une date de péremption.')
+  }
+  const dup = s.invoices.find((x) => x.id !== id && x.status === 'validated' && x.supplierId === d.supplierId && x.invoiceNumber.trim() === d.invoiceNumber.trim())
+  if (dup) throw new DomainError('DUPLICATE_SUSPECTED', 'Une autre facture validée porte déjà ce numéro pour ce fournisseur.')
+  const total = invoiceNet(d.lines, d.discount)
+  if (d.declaredTotal > 0 && Math.abs(d.declaredTotal - total) > 1)
+    throw new DomainError('INVOICE_TOTAL_MISMATCH', `Le total déclaré (${d.declaredTotal}) ne correspond pas au total des lignes (${Math.round(total)}).`)
+  if (invoicePaid(inv) > total + 1) throw new DomainError('PAYMENT_EXCEEDS_BALANCE', `Déjà payé ${invoicePaid(inv)} FC : le nouveau total ne peut pas être inférieur.`)
+  const gross = invoiceGross(d.lines)
+  const ratio = gross > 0 ? total / gross : 1
+  const reason = `Correction facture ${d.invoiceNumber.trim()}`
+  const invLots = s.lots.filter((l) => l.invoiceId === inv.id)
+  const lotOf = (lineId: string, i: number) => invLots.find((l) => l.invoiceLineId === lineId) ?? (invLots[i] && !invLots[i].invoiceLineId && invLots[i].productId === inv.lines[i].productId ? invLots[i] : undefined)
+  const oldLots = new Map(inv.lines.map((l, i) => [l.id, lotOf(l.id, i)]))
+  const label = (pid: string) => s.products.find((p) => p.id === pid)?.name ?? '?'
+  const changeQty = (lotId: string, productId: string, delta: number) => {
+    if (!delta) return
+    const bal = s.balances.find((b) => b.lotId === lotId && b.locationId === inv.locationId)?.quantityBase ?? 0
+    if (bal + delta < 0) throw new DomainError('STOCK_INSUFFICIENT', `« ${label(productId)} » : ${-delta} u. à retirer mais il n'en reste que ${bal} à l'emplacement de réception (déjà vendu ou transféré).`)
+    move(s, ctx, { productId, lotId, locationId: inv.locationId, type: 'adjustment', quantityDeltaBase: delta, reason, sourceType: 'invoice_edit', sourceId: inv.id })
+  }
+  const kept = new Set<string>()
+  const newLines: InvoiceLine[] = []
+  for (const l of d.lines) {
+    const old = l.id ? inv.lines.find((x) => x.id === l.id) : undefined
+    const cost = Math.round(l.purchasePriceBase * ratio * 100) / 100
+    const line: InvoiceLine = { ...l, id: old?.id ?? uid('il_') }
+    newLines.push(line)
+    const lot = old && oldLots.get(old.id)
+    if (old && lot) {
+      kept.add(old.id)
+      if (l.productId !== lot.productId) {
+        const used = s.movements.some((m) => m.lotId === lot.id && !['purchase_in', 'transfer_in', 'transfer_out', 'adjustment'].includes(m.type))
+        if (used) throw new DomainError('VALIDATION_ERROR', `« ${label(lot.productId)} » a déjà été vendu ou retourné : impossible de changer le produit de cette ligne.`)
+        lot.productId = l.productId
+        for (const m of s.movements) if (m.lotId === lot.id) m.productId = l.productId
+        for (const b of s.balances) if (b.lotId === lot.id) b.productId = l.productId
+      }
+      changeQty(lot.id, l.productId, l.quantityBase - old.quantityBase)
+      Object.assign(lot, { invoiceLineId: line.id, expiryDate: l.expiryDate, batchNumber: l.batchNumber, purchasePriceBase: cost })
+      if (lot.status === 'archived' && l.expiryDate >= todayISO(new Date(ctx.now)) && l.quantityBase > 0) lot.status = 'active'
+    } else {
+      const nl = { id: uid('lot_'), productId: l.productId, invoiceId: inv.id, invoiceLineId: line.id, batchNumber: l.batchNumber, expiryDate: l.expiryDate, purchasePriceBase: cost, status: 'active' as const, createdAt: ctx.now }
+      s.lots.push(nl)
+      move(s, ctx, { productId: l.productId, lotId: nl.id, locationId: inv.locationId, type: 'purchase_in', quantityDeltaBase: l.quantityBase, sourceType: 'invoice', sourceId: inv.id, reason })
+    }
+  }
+  for (const old of inv.lines) {
+    if (kept.has(old.id)) continue
+    const lot = oldLots.get(old.id)
+    if (!lot) continue
+    changeQty(lot.id, lot.productId, -old.quantityBase)
+    if (!s.balances.some((b) => b.lotId === lot.id && b.quantityBase > 0)) lot.status = 'archived'
+  }
+  Object.assign(inv, {
+    supplierId: d.supplierId, invoiceNumber: d.invoiceNumber.trim(), invoiceDate: d.invoiceDate, declaredTotal: d.declaredTotal,
+    discount: d.discount, lines: newLines, total, notes: d.notes ?? inv.notes,
+  })
+  audit(s, ctx, 'invoice.edit', 'invoice', inv.id, { number: inv.invoiceNumber, total, lines: newLines.length })
+  return inv
+}
+
+/** Date de péremption et n° de lot d'un lot (ouvert aux opérateurs). */
+export function updateLotInfo(s: AppState, ctx: Ctx, lotId: string, a: { expiryDate: string; batchNumber?: string }) {
+  authorize(s, ctx, 'lot.edit')
+  const lot = s.lots.find((l) => l.id === lotId)
+  if (!lot) throw new DomainError('NOT_FOUND', 'Lot introuvable.')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(a.expiryDate)) throw new DomainError('VALIDATION_ERROR', 'Date de péremption invalide.')
+  const before = { expiryDate: lot.expiryDate, batchNumber: lot.batchNumber }
+  lot.expiryDate = a.expiryDate
+  if (a.batchNumber !== undefined) lot.batchNumber = a.batchNumber.trim() || undefined
+  const inv = lot.invoiceId ? s.invoices.find((x) => x.id === lot.invoiceId) : undefined
+  const line = inv?.lines.find((l) => l.id === lot.invoiceLineId) ?? (inv && inv.lines.filter((l) => l.productId === lot.productId).length === 1 ? inv.lines.find((l) => l.productId === lot.productId) : undefined)
+  if (line) { line.expiryDate = lot.expiryDate; line.batchNumber = lot.batchNumber }
+  audit(s, ctx, 'lot.update', 'lot', lot.id, { before, after: { expiryDate: lot.expiryDate, batchNumber: lot.batchNumber } })
+  return lot
+}
+
+/** Droits temporaires d'un opérateur (Responsable uniquement). */
+export function setUserGrants(s: AppState, ctx: Ctx, userId: string, grants: string[], until?: string) {
+  authorize(s, ctx, 'users.manage')
+  const u = s.users.find((x) => x.id === userId)
+  if (!u) throw new DomainError('NOT_FOUND', 'Utilisateur introuvable.')
+  if (u.role !== 'operator') throw new DomainError('VALIDATION_ERROR', 'Le Responsable a déjà tous les droits.')
+  const allowed = new Set(GRANTABLE.map((g) => g.cap as string))
+  u.grants = grants.filter((g) => allowed.has(g))
+  u.grantsUntil = u.grants.length && until ? until : undefined
+  audit(s, ctx, 'user.grants', 'user', u.id, { grants: u.grants, until: u.grantsUntil ?? null })
 }
 
 export const invoicePaid = (inv: Invoice) => inv.payments.reduce((a, p) => a + p.amount, 0)

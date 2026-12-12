@@ -7,7 +7,7 @@ import { TableImport } from './TableImport'
 import { Badge, Button, Card, Empty, Input, PageHeader, Progress, Select, Table, Tabs } from '../components/ui'
 import { useStore } from '../data/store'
 import { productLabel, useCan, useStockMap } from '../data/selectors'
-import { UNIT_LABEL, describeQty, normalize, unitPrice } from '../domain/rules'
+import { unitTitle, unitWord, describeQty, normalize, unitPrice } from '../domain/rules'
 import { money } from '../domain/format'
 import type { Product } from '../domain/types'
 import { downloadCsv } from '../utils/export'
@@ -93,12 +93,12 @@ export function Products() {
                       <span className="grid size-10 place-items-center rounded-xl text-white font-bold text-sm shrink-0" style={{ background: `linear-gradient(135deg, ${c?.color ?? '#16697A'}, #12344D)` }}>{p.name[0]}</span>
                       <div className="min-w-0">
                         <p className="font-medium text-navy flex items-center gap-1.5">{productLabel(p)} {p.controlled && <Lock className="size-3.5 text-violet-500" />}</p>
-                        <p className="text-xs text-slate-500">{p.form} · {p.units.map((u) => `${UNIT_LABEL[u.unitType]}${u.factorToBaseUnit > 1 ? ' ×' + u.factorToBaseUnit : ''}`).join(' / ')}</p>
+                        <p className="text-xs text-slate-500">{p.form} · {p.units.map((u) => `${unitTitle(p, u.unitType)}${u.factorToBaseUnit > 1 ? ' ×' + u.factorToBaseUnit : ''}`).join(' / ')}</p>
                       </div>
                     </div>
                   </td>
                   <td className="px-4 py-3"><span className="inline-flex items-center gap-1.5 text-slate-600"><span className="size-2 rounded-full" style={{ background: c?.color }} />{c?.name}</span></td>
-                  <td className="px-4 py-3 tabular whitespace-nowrap">{p.salePriceBase > 0 ? <><span className="font-semibold text-navy">{money(unitPrice(p, def))}</span><span className="text-xs text-slate-400"> /{UNIT_LABEL[def].toLowerCase()}</span></> : <Badge tone="warning">Prix à définir</Badge>}</td>
+                  <td className="px-4 py-3 tabular whitespace-nowrap">{p.salePriceBase > 0 ? <><span className="font-semibold text-navy">{money(unitPrice(p, def))}</span><span className="text-xs text-slate-400"> /{unitWord(p, def)}</span></> : <Badge tone="warning">Prix à définir</Badge>}</td>
                   <td className="px-4 py-3 w-56">
                     <div className="flex justify-between text-xs mb-1"><span className="font-semibold text-navy tabular">{st} u.</span><span className="text-slate-400">{describeQty(p, st)}</span></div>
                     <Progress value={(st / Math.max(1, p.threshold * 3)) * 100} tone={tone} />

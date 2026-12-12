@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft, ArrowLeftRight, Boxes, History, Lock, Pencil, Power, SlidersHorizontal, TrendingUp, Undo2 } from 'lucide-react'
+import { ArrowLeft, ArrowLeftRight, Boxes, CalendarClock, History, Lock, Pencil, Power, SlidersHorizontal, TrendingUp, Undo2 } from 'lucide-react'
 import { Badge, Button, Card, CardHeader, Empty, Field, Input, Modal, Select, Table, Tabs, Textarea, cx } from '../components/ui'
 import { AreaChart } from '../components/charts'
 import { act, useStore } from '../data/store'
-import { MOVEMENT_LABEL, adjustStock, supplierReturn, toggleProduct, transferStock } from '../data/services'
+import { MOVEMENT_LABEL, adjustStock, supplierReturn, toggleProduct, transferStock, updateLotInfo } from '../data/services'
 import { productLabel, soldQty, stockOf, useCan } from '../data/selectors'
-import { UNIT_LABEL, daysUntil, describeQty, isExpired, unitPrice } from '../domain/rules'
+import { unitTitle, daysUntil, describeQty, isExpired, unitPrice } from '../domain/rules'
 import { dateFr, dateTimeFr, money, relativeDays } from '../domain/format'
 import { ProductForm } from './Products'
 
@@ -19,6 +19,7 @@ export function ProductDetail() {
   const [tab, setTab] = useState<'lots' | 'moves' | 'prices'>('lots')
   const [edit, setEdit] = useState(false)
   const [action, setAction] = useState<Action>(null)
+  const [lotEdit, setLotEdit] = useState<string | null>(null)
   const p = s.products.find((x) => x.id === id)
 
   const daily = useMemo(() => {
@@ -63,7 +64,7 @@ export function ProductDetail() {
                 {!p.active && <Badge>Inactif</Badge>}
               </div>
               <h1 className="mt-2 text-3xl font-bold tracking-tight text-navy">{productLabel(p)}</h1>
-              <p className="text-slate-500">{p.form} · {p.units.map((u) => `${UNIT_LABEL[u.unitType]} ${u.factorToBaseUnit > 1 ? '×' + u.factorToBaseUnit : ''}`).join(' / ')}</p>
+              <p className="text-slate-500">{p.form} · {p.units.map((u) => `${unitTitle(p, u.unitType)} ${u.factorToBaseUnit > 1 ? '×' + u.factorToBaseUnit : ''}`).join(' / ')}</p>
               <p className="mt-1 text-xs text-slate-400 font-mono">{p.barcodes.join(' · ')}{p.aliases.length > 0 && <span className="font-sans"> · alias : {p.aliases.join(', ')}</span>}</p>
             </div>
             {can('catalog.edit') && (
@@ -77,7 +78,7 @@ export function ProductDetail() {
             {[
               ['Stock vendable', `${st.sellable} u.`, describeQty(p, st.sellable), st.sellable <= 0 ? 'text-danger' : st.sellable <= p.threshold ? 'text-warning' : 'text-success'],
               ['Seuil', `${p.threshold} u.`, describeQty(p, p.threshold), 'text-navy'],
-              ['Prix de vente', money(unitPrice(p, (p.units.find((u) => u.isDefaultSaleUnit) ?? p.units[0]).unitType)), p.units.map((u) => `${UNIT_LABEL[u.unitType]} ${money(unitPrice(p, u.unitType))}`).join(' · '), 'text-navy'],
+              ['Prix de vente', money(unitPrice(p, (p.units.find((u) => u.isDefaultSaleUnit) ?? p.units[0]).unitType)), p.units.map((u) => `${unitTitle(p, u.unitType)} ${money(unitPrice(p, u.unitType))}`).join(' · '), 'text-navy'],
               ['Vendu 30 j', `${sold30} u.`, `${(sold30 / 30).toFixed(1)} u./jour`, 'text-primary'],
               ['Marge', margin === null ? '—' : `${margin.toFixed(0)} %`, lastCost ? `coût ${money(lastCost)}/u.` : '', 'text-navy'],
             ].map(([l, v, sub, c]) => (
@@ -110,7 +111,7 @@ export function ProductDetail() {
                 return rows.map((b, k) => (
                   <tr key={l.id + b.locationId} className={cx(l.status === 'archived' && 'opacity-50')}>
                     <td className="px-4 py-3">{k === 0 && <><p className="font-mono text-sm font-medium text-navy">{l.batchNumber ?? '—'}</p>{l.invoiceId && <Link to={`/achats/${l.invoiceId}`} className="text-xs text-primary hover:underline">facture</Link>}</>}</td>
-                    <td className="px-4 py-3 whitespace-nowrap">{k === 0 && <><p>{dateFr(l.expiryDate)}</p><Badge tone={l.status === 'archived' ? 'neutral' : isExpired(l) ? 'danger' : d <= s.settings.expiryAlertDays ? 'warning' : 'success'}>{l.status === 'archived' ? 'archivé' : relativeDays(d)}</Badge></>}</td>
+                    <td className="px-4 py-3 whitespace-nowrap">{k === 0 && <><p className="flex items-center gap-1">{dateFr(l.expiryDate)}{can('lot.edit') && <button type="button" title="Modifier la péremption / le n° de lot" onClick={() => setLotEdit(l.id)} className="text-primary hover:text-primary/70"><Pencil className="size-3.5" /></button>}</p><Badge tone={l.status === 'archived' ? 'neutral' : isExpired(l) ? 'danger' : d <= s.settings.expiryAlertDays ? 'warning' : 'success'}>{l.status === 'archived' ? 'archivé' : relativeDays(d)}</Badge></>}</td>
                     <td className="px-4 py-3 text-slate-600">{b.locationId ? loc(b.locationId) : '—'}</td>
                     <td className="px-4 py-3 tabular"><span className="font-semibold text-navy">{b.quantityBase}</span> <span className="text-xs text-slate-400">{describeQty(p, b.quantityBase)}</span></td>
                     <td className="px-4 py-3 tabular text-slate-600">{money(l.purchasePriceBase)}</td>
@@ -164,7 +165,28 @@ export function ProductDetail() {
 
       {edit && <ProductForm product={p} onClose={() => setEdit(false)} />}
       {action && <StockActionModal action={action} onClose={() => setAction(null)} />}
+      {lotEdit && <LotInfoModal lotId={lotEdit} onClose={() => setLotEdit(null)} />}
     </div>
+  )
+}
+
+/** Modifier la date de péremption et le n° de lot (Responsable et opérateurs). */
+export function LotInfoModal({ lotId, onClose }: { lotId: string; onClose: () => void }) {
+  const s = useStore((x) => x)
+  const lot = s.lots.find((l) => l.id === lotId)!
+  const p = s.products.find((x) => x.id === lot.productId)!
+  const qty = s.balances.filter((b) => b.lotId === lot.id).reduce((a, b) => a + b.quantityBase, 0)
+  const [f, setF] = useState({ expiryDate: lot.expiryDate, batchNumber: lot.batchNumber ?? '' })
+  const submit = () => { if (act((d, c) => updateLotInfo(d, c, lot.id, f), { success: 'Lot mis à jour.' })) onClose() }
+  return (
+    <Modal open onClose={onClose} size="sm" title="Péremption et n° de lot" subtitle={`${productLabel(p)} · ${qty} u. en stock`}
+      footer={<><Button variant="secondary" onClick={onClose}>Annuler</Button><Button icon={CalendarClock} onClick={submit} disabled={!f.expiryDate}>Enregistrer</Button></>}>
+      <div className="space-y-4">
+        <Field label="Date de péremption"><Input type="date" value={f.expiryDate} onChange={(e) => setF({ ...f, expiryDate: e.target.value })} /></Field>
+        <Field label="N° de lot" hint="Facultatif"><Input value={f.batchNumber} onChange={(e) => setF({ ...f, batchNumber: e.target.value })} className="font-mono" /></Field>
+        {lot.invoiceId && <p className="text-xs text-slate-500">La ligne de la facture d'origine est mise à jour aussi.</p>}
+      </div>
+    </Modal>
   )
 }
 

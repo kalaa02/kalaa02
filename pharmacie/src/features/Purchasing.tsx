@@ -1,14 +1,16 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { TableImport } from './TableImport'
-import { ArrowLeft, Banknote, CalendarClock, Check, FileSpreadsheet, FileText, FileUp, Phone, Plus, Sparkles, Trash2, Truck, Wand2, AlertTriangle, Mail, MapPin, StickyNote, Tag } from 'lucide-react'
+import { ArrowLeft, Banknote, CalendarClock, Check, Pencil, FileSpreadsheet, FileText, FileUp, Phone, Plus, Sparkles, Trash2, Truck, Wand2, AlertTriangle, Mail, MapPin, StickyNote, Tag } from 'lucide-react'
 import { Badge, Button, Card, CardHeader, Empty, Field, Input, Modal, PageHeader, Progress, Select, Table, Tabs, cx } from '../components/ui'
 import { act, setRaw, useStore } from '../data/store'
-import { invoiceBalance, invoiceGross, invoicePaid, invoicePayStatus, registerPayment, saveInvoiceDraft, setSalePrice, validateInvoice, type InvoiceDraft } from '../data/services'
+import { editValidatedInvoice, invoiceBalance, invoiceGross, invoicePaid, invoicePayStatus, registerPayment, saveInvoiceDraft, setSalePrice, validateInvoice, type InvoiceDraft } from '../data/services'
+import { ProductForm } from './ProductForm'
+import { LotInfoModal } from './ProductDetail'
 import { findProductByName } from '../data/importInvoices'
 import { ImportModal, ReaderModal, type DetectedInvoice } from './InvoiceReader'
 import { productLabel, useCan } from '../data/selectors'
-import { UNIT_LABEL, describeQty, factorOf, similarity, todayISO } from '../domain/rules'
+import { describeQty, factorOf, similarity, todayISO, unitTitle, unitWord } from '../domain/rules'
 import { dateFr, money, uid } from '../domain/format'
 import type { Invoice, UnitType } from '../domain/types'
 
@@ -120,23 +122,26 @@ function SupplierModal({ onClose }: { onClose: () => void }) {
 
 // ---------- Éditeur de facture ----------
 interface EditLine {
-  key: string; productId: string; unit: UnitType; qty: number; unitCost: number; expiryDate: string; batchNumber: string
+  key: string; lineId?: string; productId: string; unit: UnitType; qty: number; unitCost: number; expiryDate: string; batchNumber: string
   rawName?: string; confidence?: number; flag?: string; note?: string; salePrice?: string
 }
 
 export function InvoicePage() {
   const { id } = useParams()
   const s = useStore((x) => x)
+  const [params] = useSearchParams()
   const inv = id && id !== 'nouvelle' ? s.invoices.find((x) => x.id === id) : undefined
   if (id && id !== 'nouvelle' && !inv) return <Empty icon={FileText} title="Facture introuvable" />
-  if (inv && inv.status === 'validated') return <InvoiceView inv={inv} />
-  return <InvoiceEditor key={inv?.id ?? 'new'} inv={inv} />
+  if (inv && inv.status === 'validated' && params.get('modifier') !== '1') return <InvoiceView inv={inv} />
+  return <InvoiceEditor key={(inv?.id ?? 'new') + (inv?.status ?? '')} inv={inv} />
 }
 
 function InvoiceEditor({ inv }: { inv?: Invoice }) {
   const s = useStore((x) => x)
   const can = useCan()
   const nav = useNavigate()
+  const fixing = inv?.status === 'validated'
+  const [editProduct, setEditProduct] = useState<string | null>(null)
   const [head, setHead] = useState({
     supplierId: inv?.supplierId ?? s.suppliers[0]?.id ?? '', invoiceNumber: inv?.invoiceNumber ?? '', invoiceDate: inv?.invoiceDate ?? todayISO(),
     locationId: inv?.locationId ?? s.locations.find((l) => l.type === 'storage')?.id ?? s.locations[0]?.id ?? '',
@@ -146,7 +151,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
   const [fromOcr, setFromOcr] = useState(!!inv?.fromOcr)
   const baseUnit = (pid: string): UnitType => s.products.find((p) => p.id === pid)?.units.find((u) => u.factorToBaseUnit === 1)?.unitType ?? 'unit'
   const [lines, setLines] = useState<EditLine[]>(() => inv?.lines.map((l) => ({
-    key: l.id, productId: l.productId, unit: baseUnit(l.productId), qty: l.quantityBase, unitCost: l.purchasePriceBase, expiryDate: l.expiryDate,
+    key: l.id, lineId: l.id, productId: l.productId, unit: baseUnit(l.productId), qty: l.quantityBase, unitCost: l.purchasePriceBase, expiryDate: l.expiryDate,
     batchNumber: l.batchNumber ?? '', rawName: l.rawName, confidence: l.confidence, flag: l.flag, note: l.note,
   })) ?? [])
   const [ocr, setOcr] = useState(false)
@@ -169,7 +174,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
     supplierId: head.supplierId, invoiceNumber: head.invoiceNumber, invoiceDate: head.invoiceDate, locationId: head.locationId,
     declaredTotal: declared, fromOcr, discount, paidOnReceipt: Number(head.paidOnReceipt) || 0, notes: inv?.notes,
     lines: lines.map((l) => ({
-      productId: l.productId, quantityBase: baseOf(l), purchasePriceBase: Math.round(costBase(l) * 100) / 100, expiryDate: l.expiryDate,
+      id: l.lineId, productId: l.productId, quantityBase: baseOf(l), purchasePriceBase: Math.round(costBase(l) * 100) / 100, expiryDate: l.expiryDate,
       batchNumber: l.batchNumber || undefined, rawName: l.rawName, confidence: l.confidence, flag: l.flag, note: l.note,
     })),
   })
@@ -177,6 +182,14 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
   const addLine = () => setLines((ls) => [...ls, { key: uid(), productId: '', unit: 'box', qty: 1, unitCost: 0, expiryDate: '', batchNumber: '' }])
 
   const save = (validate: boolean) => {
+    if (fixing) {
+      const ok = act((d, c) => {
+        for (const l of lines) if (Number(l.salePrice) > 0 && l.productId) setSalePrice(d, c, l.productId, Number(l.salePrice))
+        return editValidatedInvoice(d, c, inv!.id, draft()).id
+      }, { success: 'Facture corrigée : stock et lots mis à jour.' })
+      if (ok) nav(`/achats/${inv!.id}`)
+      return
+    }
     const res = act((d, c) => {
       for (const l of lines) if (Number(l.salePrice) > 0 && l.productId) setSalePrice(d, c, l.productId, Number(l.salePrice))
       const saved = saveInvoiceDraft(d, c, draft(), inv?.id)
@@ -209,7 +222,8 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
   return (
     <div>
       <Link to="/achats" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-primary mb-4"><ArrowLeft className="size-4" /> Achats</Link>
-      <PageHeader title={inv ? `Brouillon ${inv.invoiceNumber}` : 'Nouvelle facture fournisseur'} subtitle="Les lots et mouvements d'entrée sont créés uniquement à la validation" icon={FileText}
+      <PageHeader title={fixing ? `Corriger la facture ${inv!.invoiceNumber}` : inv ? `Brouillon ${inv.invoiceNumber}` : 'Nouvelle facture fournisseur'}
+        subtitle={fixing ? 'Facture déjà validée : chaque changement de quantité corrige le stock (mouvement tracé), les péremptions et coûts mettent à jour les lots.' : "Les lots et mouvements d'entrée sont créés uniquement à la validation"} icon={FileText}
         actions={<Button variant="secondary" icon={Wand2} onClick={() => setOcr(true)} className="ring-violet-200 text-violet-700">Lire une facture (PDF / photo)</Button>} />
 
       <div className="grid xl:grid-cols-[1fr_320px] gap-6">
@@ -225,7 +239,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
               <Field label="Fournisseur"><Select value={head.supplierId} onChange={(e) => setHead({ ...head, supplierId: e.target.value })}>{s.suppliers.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</Select></Field>
               <Field label="N° de facture"><Input value={head.invoiceNumber} onChange={(e) => setHead({ ...head, invoiceNumber: e.target.value })} placeholder="FD-2026-001" /></Field>
               <Field label="Date"><Input type="date" value={head.invoiceDate} onChange={(e) => setHead({ ...head, invoiceDate: e.target.value })} /></Field>
-              <Field label="Réception dans"><Select value={head.locationId} onChange={(e) => setHead({ ...head, locationId: e.target.value })}>{s.locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</Select></Field>
+              <Field label="Réception dans" hint={fixing ? 'Pour déplacer le stock, utilisez un transfert.' : undefined}><Select disabled={fixing} value={head.locationId} onChange={(e) => setHead({ ...head, locationId: e.target.value })}>{s.locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</Select></Field>
             </div>
           </Card>
           <Card>
@@ -248,14 +262,19 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
                       {l.flag && <p className="mb-2 text-xs text-amber-900 flex flex-wrap items-center gap-1.5"><AlertTriangle className="size-3.5" /> <Badge tone="warning">{l.flag}</Badge> {l.note}</p>}
                       {l.rawName && l.confidence !== undefined && <p className="mb-2 text-xs text-violet-700 flex items-center gap-1.5"><Sparkles className="size-3.5" /> Lu : « {l.rawName} » <Badge tone={low ? 'warning' : 'success'}>confiance {Math.round(l.confidence * 100)} %</Badge></p>}
                       <div className="grid grid-cols-2 md:grid-cols-12 gap-2 items-end">
-                        <Field label="Produit" className="col-span-2 md:col-span-4"><Select value={l.productId} onChange={(e) => up(l.key, { productId: e.target.value, unit: baseUnit(e.target.value) })}><option value="">— Choisir —</option>{s.products.map((x) => <option key={x.id} value={x.id}>{productLabel(x)}</option>)}</Select></Field>
-                        <Field label="Unité" className="md:col-span-2"><Select value={l.unit} onChange={(e) => up(l.key, { unit: e.target.value as UnitType })}>{(p?.units ?? [{ unitType: 'box' as UnitType }]).map((u) => <option key={u.unitType} value={u.unitType}>{UNIT_LABEL[u.unitType]}</option>)}</Select></Field>
+                        <Field label="Produit" className="col-span-2 md:col-span-4">
+                          <div className="flex gap-1.5">
+                            <Select value={l.productId} onChange={(e) => up(l.key, { productId: e.target.value, unit: baseUnit(e.target.value) })}><option value="">— Choisir —</option>{s.products.map((x) => <option key={x.id} value={x.id}>{productLabel(x)}</option>)}</Select>
+                            {p && can('catalog.edit') && <Button type="button" variant="secondary" title="Modifier ce produit (catégorie, conditionnement, unité de vente…)" onClick={() => setEditProduct(p.id)}><Pencil className="size-4" /></Button>}
+                          </div>
+                        </Field>
+                        <Field label="Unité" className="md:col-span-2"><Select value={l.unit} onChange={(e) => up(l.key, { unit: e.target.value as UnitType })}>{(p?.units ?? [{ unitType: 'box' as UnitType }]).map((u) => <option key={u.unitType} value={u.unitType}>{unitTitle(p, u.unitType)}</option>)}</Select></Field>
                         <Field label="Qté" className="md:col-span-2"><Input type="number" min={1} value={l.qty} onChange={(e) => up(l.key, { qty: Number(e.target.value) })} /></Field>
                         <Field label="Coût / unité achat" className="md:col-span-2"><Input type="number" min={0} value={l.unitCost || ''} onChange={(e) => up(l.key, { unitCost: Number(e.target.value) })} /></Field>
                         <Field label="Péremption" className="col-span-2 md:col-span-2"><Input type="date" value={l.expiryDate} onChange={(e) => up(l.key, { expiryDate: e.target.value })} className={cx(!l.expiryDate && 'ring-red-300')} /></Field>
                         <Field label="N° de lot" className="md:col-span-3"><Input value={l.batchNumber} onChange={(e) => up(l.key, { batchNumber: e.target.value })} className="font-mono" /></Field>
                         {priceMissing && can('catalog.edit') && (
-                          <Field label={<span className="flex items-center gap-1 text-warning"><Tag className="size-3.5" /> Prix de vente / {UNIT_LABEL[p.units.find((u) => u.factorToBaseUnit === 1)?.unitType ?? 'unit'].toLowerCase()}</span>} className="md:col-span-3">
+                          <Field label={<span className="flex items-center gap-1 text-warning"><Tag className="size-3.5" /> Prix de vente / {unitWord(p, p.units.find((u) => u.factorToBaseUnit === 1)?.unitType ?? 'unit')}</span>} className="md:col-span-3">
                             <Input type="number" min={0} value={l.salePrice ?? ''} placeholder="à fournir" onChange={(e) => setLines((ls) => ls.map((x) => (x.productId === l.productId ? { ...x, salePrice: e.target.value } : x)))} className="ring-amber-300" />
                           </Field>
                         )}
@@ -284,7 +303,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
             <Field label="Total déclaré sur la facture" hint="Contrôle de cohérence avant validation"><Input type="number" value={head.declaredTotal} onChange={(e) => setHead({ ...head, declaredTotal: e.target.value })} /></Field>
             {mismatch && <p className="flex gap-2 text-sm text-danger bg-red-50 rounded-xl p-3"><AlertTriangle className="size-4 shrink-0 mt-0.5" /> Écart de {money(declared - total)} entre le total déclaré et les lignes.</p>}
             {declared > 0 && !mismatch && <p className="flex gap-2 text-sm text-success bg-emerald-50 rounded-xl p-3"><Check className="size-4" /> Totaux cohérents</p>}
-            <Field label="Déjà payé à la réception (FC)" hint="Enregistré comme paiement à la validation"><Input type="number" min={0} value={head.paidOnReceipt} onChange={(e) => setHead({ ...head, paidOnReceipt: e.target.value })} /></Field>
+            {!fixing && <Field label="Déjà payé à la réception (FC)" hint="Enregistré comme paiement à la validation"><Input type="number" min={0} value={head.paidOnReceipt} onChange={(e) => setHead({ ...head, paidOnReceipt: e.target.value })} /></Field>}
             {image && <img src={image} alt="Facture lue" className="rounded-xl ring-1 ring-slate-200 max-h-60 w-full object-contain bg-slate-50" />}
             <div className="space-y-1.5 text-xs">
               {flagged > 0 && <p className="text-amber-800">• {flagged} ligne(s) signalée(s) à vérifier</p>}
@@ -292,15 +311,21 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
               {noPrice > 0 && <p className="text-amber-800">• {noPrice} produit(s) sans prix de vente (vente bloquée)</p>}
             </div>
             <div className="grid gap-2 pt-1">
+              {fixing ? <>
+                <Button icon={Check} onClick={() => save(false)} disabled={lines.length === 0 || mismatch || missingExpiry > 0 || lines.some((l) => !l.productId)}>Enregistrer les corrections</Button>
+                <Button variant="secondary" onClick={() => nav(`/achats/${inv!.id}`)}>Annuler</Button>
+              </> : <>
               <Button variant="secondary" onClick={() => save(false)}>Enregistrer le brouillon</Button>
               <Button icon={Check} onClick={() => save(true)} disabled={!can('invoice.validate') || lines.length === 0 || mismatch || missingExpiry > 0}>Valider la facture</Button>
               {!can('invoice.validate') && <p className="text-xs text-slate-500 text-center">La validation est réservée au responsable.</p>}
+              </>}
               {fromOcr && <p className="text-xs text-violet-700 text-center">Pré-rempli par lecture automatique — vérifiez chaque ligne avant validation.</p>}
             </div>
           </Card>
         </div>
       </div>
       {ocr && <ReaderModal onClose={() => setOcr(false)} onUse={useDetected} />}
+      {editProduct && <ProductForm product={s.products.find((x) => x.id === editProduct)} onClose={() => setEditProduct(null)} />}
     </div>
   )
 }
@@ -309,6 +334,7 @@ function InvoiceView({ inv }: { inv: Invoice }) {
   const s = useStore((x) => x)
   const can = useCan()
   const [pay, setPay] = useState({ open: false, amount: '', method: 'Espèces' })
+  const [lotEdit, setLotEdit] = useState<string | null>(null)
   const sup = s.suppliers.find((x) => x.id === inv.supplierId)
   const ps = invoicePayStatus(inv)
   const bal = invoiceBalance(inv)
@@ -317,7 +343,10 @@ function InvoiceView({ inv }: { inv: Invoice }) {
     <div>
       <Link to="/achats" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-primary mb-4"><ArrowLeft className="size-4" /> Achats</Link>
       <PageHeader title={`Facture ${inv.invoiceNumber}`} subtitle={`${sup?.name} · ${dateFr(inv.invoiceDate)} · validée par ${s.users.find((u) => u.id === inv.validatedBy)?.displayName}`} icon={FileText}
-        actions={bal > 0 && can('invoice.validate') ? <Button icon={Banknote} onClick={() => setPay({ open: true, amount: String(bal), method: 'Espèces' })}>Enregistrer un paiement</Button> : undefined} />
+        actions={<>
+          {can('invoice.edit') && <Link to={`/achats/${inv.id}?modifier=1`}><Button variant="secondary" icon={Pencil}>Modifier la facture</Button></Link>}
+          {bal > 0 && can('invoice.validate') && <Button icon={Banknote} onClick={() => setPay({ open: true, amount: String(bal), method: 'Espèces' })}>Enregistrer un paiement</Button>}
+        </>} />
       <div className="grid xl:grid-cols-[1fr_340px] gap-6">
         <Card>
           <CardHeader title="Lignes & lots créés" subtitle={`${lots.length} lots · réception ${s.locations.find((l) => l.id === inv.locationId)?.name}`} />
@@ -328,7 +357,7 @@ function InvoiceView({ inv }: { inv: Invoice }) {
                 <tr key={l.id}>
                   <td className="px-4 py-3"><Link to={`/produits/${p.id}`} className="font-medium text-navy hover:text-primary">{productLabel(p)}</Link>{l.rawName && l.rawName !== p.name && <p className="text-xs text-violet-600">Sur la facture : « {l.rawName} »</p>}{l.flag && <p className="text-xs text-amber-800">{l.flag}{l.note ? ` — ${l.note}` : ''}</p>}</td>
                   <td className="px-4 py-3 font-mono text-xs">{l.batchNumber ?? '—'}</td>
-                  <td className="px-4 py-3 whitespace-nowrap">{dateFr(l.expiryDate)}</td>
+                  <td className="px-4 py-3 whitespace-nowrap">{(() => { const lot = lots.find((x) => x.invoiceLineId === l.id) ?? (lots.length === inv.lines.length ? lots[inv.lines.indexOf(l)] : undefined); return <span className="flex items-center gap-1">{dateFr(lot?.expiryDate ?? l.expiryDate)}{lot && can('lot.edit') && <button type="button" title="Modifier la péremption" onClick={() => setLotEdit(lot.id)} className="text-primary"><Pencil className="size-3.5" /></button>}</span> })()}</td>
                   <td className="px-4 py-3 tabular">{l.quantityBase} <span className="text-xs text-slate-400">{describeQty(p, l.quantityBase)}</span></td>
                   <td className="px-4 py-3 tabular">{money(l.purchasePriceBase)}</td>
                   <td className="px-4 py-3 tabular font-semibold">{money(l.quantityBase * l.purchasePriceBase)}</td>
@@ -353,6 +382,7 @@ function InvoiceView({ inv }: { inv: Invoice }) {
           </div>
         </Card>
       </div>
+      {lotEdit && <LotInfoModal lotId={lotEdit} onClose={() => setLotEdit(null)} />}
       <Modal open={pay.open} onClose={() => setPay({ ...pay, open: false })} title="Paiement fournisseur" subtitle={`Solde dû : ${money(bal)}`} size="sm"
         footer={<><Button variant="secondary" onClick={() => setPay({ ...pay, open: false })}>Annuler</Button><Button onClick={() => { if (act((d, c) => registerPayment(d, c, inv.id, Number(pay.amount), pay.method), { success: 'Paiement enregistré.' }) !== undefined) setPay({ ...pay, open: false }) }}>Enregistrer</Button></>}>
         <div className="space-y-4">

@@ -1,9 +1,9 @@
 import { useState } from 'react'
-import { Database, Download, RefreshCw, FileSpreadsheet, Pencil, Plus, Power, Rocket, RotateCcw, Settings, ShieldCheck, Upload, Users } from 'lucide-react'
+import { Database, Download, KeyRound, RefreshCw, FileSpreadsheet, Pencil, Plus, Power, Rocket, RotateCcw, Settings, ShieldCheck, Upload, Users } from 'lucide-react'
 import { Avatar, Badge, Button, Card, CardHeader, Confirm, Field, Input, Modal, PageHeader, Select, Table, Tabs, cx } from '../components/ui'
 import { act, getState, replaceState, resetDemo, setPassword, startRealData, toast, useStore } from '../data/store'
 import { MIN_PASSWORD, hashPassword } from '../utils/password'
-import { saveUser, toggleUser, updateSettings } from '../data/services'
+import { GRANTABLE, activeGrants, saveUser, setUserGrants, toggleUser, updateSettings } from '../data/services'
 import { productLabel } from '../data/selectors'
 import { dateTimeFr } from '../domain/format'
 import type { Role, User } from '../domain/types'
@@ -30,6 +30,7 @@ function UsersTab() {
   const s = useStore((x) => x)
   const [edit, setEdit] = useState<User | 'new' | null>(null)
   return (
+    <div>
     <Card>
       <CardHeader title="Comptes" subtitle={`${s.users.filter((u) => u.active).length} actifs`} icon={Users} action={<Button size="sm" icon={Plus} onClick={() => setEdit('new')}>Inviter</Button>} />
       <Table head={['Utilisateur', 'Rôle', 'Connexion', 'Statut', '']}>
@@ -47,6 +48,69 @@ function UsersTab() {
         ))}
       </Table>
       {edit && <UserModal user={edit === 'new' ? undefined : edit} onClose={() => setEdit(null)} />}
+    </Card>
+    <GrantsCard />
+    </div>
+  )
+}
+
+const DURATIONS: { value: string; label: string; until: () => string | undefined }[] = [
+  { value: 'none', label: 'Jusqu’à ce que je les retire', until: () => undefined },
+  { value: '1h', label: 'Pendant 1 heure', until: () => new Date(Date.now() + 3600e3).toISOString() },
+  { value: '4h', label: 'Pendant 4 heures', until: () => new Date(Date.now() + 4 * 3600e3).toISOString() },
+  { value: 'day', label: 'Jusqu’à ce soir minuit', until: () => { const d = new Date(); d.setHours(23, 59, 59, 0); return d.toISOString() } },
+]
+
+/** Droits temporaires : le Responsable active ou retire des droits pour un opérateur. */
+function GrantsCard() {
+  const s = useStore((x) => x)
+  const ops = s.users.filter((u) => u.role === 'operator' && u.active)
+  const [dur, setDur] = useState<Record<string, string>>({})
+  if (!ops.length) return null
+  const apply = (u: User, grants: string[]) => {
+    const d = DURATIONS.find((x) => x.value === (dur[u.id] ?? 'none'))!
+    const keepUntil = u.grantsUntil && u.grantsUntil > new Date().toISOString() && activeGrants(u).length ? u.grantsUntil : undefined
+    act((dd, c) => setUserGrants(dd, c, u.id, grants, dur[u.id] ? d.until() : keepUntil), { success: grants.length ? 'Droits mis à jour.' : 'Droits retirés.' })
+  }
+  return (
+    <Card className="mt-6">
+      <CardHeader title="Droits temporaires" subtitle="Donnez momentanément à un opérateur certains droits du Responsable, puis retirez-les." icon={KeyRound} />
+      <div className="px-5 pb-5 space-y-5">
+        {ops.map((u) => {
+          const on = activeGrants(u)
+          const expired = !!u.grants?.length && !on.length
+          return (
+            <div key={u.id} className="rounded-2xl ring-1 ring-slate-200 p-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <Avatar name={u.displayName} />
+                <div className="flex-1 min-w-40">
+                  <p className="font-medium text-navy">{u.displayName}</p>
+                  <p className="text-xs text-slate-500">
+                    {on.length ? `${on.length} droit(s) actif(s)${u.grantsUntil ? ` jusqu'au ${dateTimeFr(u.grantsUntil)}` : ' jusqu’à retrait'}` : expired ? 'Droits expirés' : 'Droits normaux d’opérateur'}
+                  </p>
+                </div>
+                <Select value={dur[u.id] ?? 'none'} onChange={(e) => setDur({ ...dur, [u.id]: e.target.value })} className="!w-auto text-sm" aria-label={`Durée pour ${u.displayName}`}>
+                  {DURATIONS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
+                </Select>
+                {(on.length > 0 || expired) && <Button size="sm" variant="danger" onClick={() => apply(u, [])}>Tout retirer</Button>}
+              </div>
+              <div className="mt-3 grid sm:grid-cols-2 gap-2">
+                {GRANTABLE.map((g) => {
+                  const active = on.includes(g.cap)
+                  return (
+                    <label key={g.cap} className={cx('flex items-start gap-3 rounded-xl p-3 ring-1 cursor-pointer', active ? 'bg-primary-50/60 ring-primary/40' : 'ring-slate-200')}>
+                      <input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={active}
+                        onChange={(e) => apply(u, e.target.checked ? [...on, g.cap] : on.filter((x) => x !== g.cap))} />
+                      <span><span className="block text-sm font-medium text-navy">{g.label}</span><span className="block text-xs text-slate-500">{g.text}</span></span>
+                    </label>
+                  )
+                })}
+              </div>
+            </div>
+          )
+        })}
+        <p className="text-xs text-slate-400">Chaque activation et retrait est inscrit dans le journal d'audit. Les droits de gestion des comptes, des paramètres et des sauvegardes restent réservés au Responsable.</p>
+      </div>
     </Card>
   )
 }

@@ -7,7 +7,7 @@ import { addBarcode, createSale, previewSale, type CartLine } from '../data/serv
 import { matchProduct, parseSaleQuery } from '../domain/journalText'
 import { ProductForm } from './ProductForm'
 import { productLabel, useCan, useMe } from '../data/selectors'
-import { UNIT_LABEL, normalize, sellableQty, unitPrice, describeQty } from '../domain/rules'
+import { UNIT_LABEL, unitTitle, unitWord, normalize, sellableQty, unitPrice, describeQty } from '../domain/rules'
 import { dateTimeFr, money, uid } from '../domain/format'
 import type { Sale, UnitType } from '../domain/types'
 
@@ -202,7 +202,7 @@ export function Pos() {
                     <div className="mt-3 flex items-end justify-between gap-1">
                       <div>
                         <p className="text-sm font-bold text-primary tabular">{p.salePriceBase > 0 ? money(unitPrice(p, def)) : <span className="text-warning text-xs">Prix à définir</span>}</p>
-                        <p className="text-[11px] text-slate-400">/ {UNIT_LABEL[def].toLowerCase()}</p>
+                        <p className="text-[11px] text-slate-400">/ {unitWord(p, def)}</p>
                       </div>
                       <Badge tone={st <= 0 ? (elsewhere > 0 ? 'warning' : 'danger') : st <= p.threshold ? 'warning' : 'success'}>{st <= 0 ? (elsewhere > 0 ? 'Autre empl.' : 'Rupture') : `${st}`}</Badge>
                     </div>
@@ -245,7 +245,7 @@ export function Pos() {
                 <div className="flex items-start gap-2">
                   <div className="flex-1 min-w-0">
                     <p className="font-medium text-sm text-navy truncate">{productLabel(p)}</p>
-                    <p className="text-xs text-slate-500">{money(unitPrice(p, l.unit))} / {UNIT_LABEL[l.unit].toLowerCase()}</p>
+                    <p className="text-xs text-slate-500">{money(unitPrice(p, l.unit))} / {unitWord(p, l.unit)}</p>
                   </div>
                   <p className="font-semibold text-sm tabular text-navy">{money(unitPrice(p, l.unit) * l.qty)}</p>
                   <button onClick={() => setCart((c) => c.filter((_, k) => k !== i))} className="p-1 text-slate-300 hover:text-danger" aria-label="Retirer"><Trash2 className="size-4" /></button>
@@ -255,7 +255,7 @@ export function Pos() {
                     {p.units.map((u) => (
                       <button key={u.unitType} onClick={() => setCart((c) => c.map((x, k) => (k === i ? { ...x, unit: u.unitType } : x)))}
                         className={cx('px-2 h-7 rounded-md text-xs font-medium', l.unit === u.unitType ? 'bg-white shadow-sm text-navy' : 'text-slate-500')}>
-                        {UNIT_LABEL[u.unitType]}{u.factorToBaseUnit > 1 && <span className="opacity-50"> ×{u.factorToBaseUnit}</span>}
+                        {unitTitle(p, u.unitType)}{u.factorToBaseUnit > 1 && <span className="opacity-50"> ×{u.factorToBaseUnit}</span>}
                       </button>
                     ))}
                   </div>
@@ -368,7 +368,7 @@ export function ReceiptModal({ sale, onClose, seller }: { sale: Sale | null; onC
   const author = seller ?? s.users.find((u) => u.id === sale.createdBy)?.displayName
   const text = [
     `*${s.settings.pharmacyName}*`, `Reçu ${sale.number} — ${dateTimeFr(sale.createdAt)}`, '',
-    ...sale.items.map((i) => { const p = s.products.find((x) => x.id === i.productId)!; return `${i.saleQty} ${UNIT_LABEL[i.saleUnit].toLowerCase()} ${productLabel(p)} : ${money(i.lineTotal)}` }),
+    ...sale.items.map((i) => { const p = s.products.find((x) => x.id === i.productId)!; return `${i.saleQty} ${unitWord(p, i.saleUnit, i.saleQty)} ${productLabel(p)} : ${money(i.lineTotal)}` }),
     '', `*TOTAL : ${money(sale.total)}*`, `Servi par ${author}`,
   ].join('\n')
   return (

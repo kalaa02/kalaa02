@@ -8,6 +8,7 @@ import { Avatar, Badge, cx } from '../components/ui'
 import { isForcedOffline, logout, setForcedOffline, useOnline, useStore, useToasts } from '../data/store'
 import { useCan, useMe } from '../data/selectors'
 import { GlobalSearch } from './GlobalSearch'
+import { activeGrants } from '../data/services'
 
 const NAV = [
   { to: '/', label: 'Tableau de bord', icon: LayoutDashboard, end: true },
@@ -81,7 +82,7 @@ export function Layout() {
           <Avatar name={me.displayName} className="size-9 ring-2 ring-white/30" />
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold truncate">{me.displayName}</p>
-            <p className="text-[11px] text-white/60">{me.role === 'manager' ? 'Responsable' : 'Opérateur'}</p>
+            <p className="text-[11px] text-white/60">{me.role === 'manager' ? 'Responsable' : activeGrants(me).length ? 'Opérateur · droits étendus' : 'Opérateur'}</p>
           </div>
           <button onClick={logout} className="rounded-lg p-2 text-white/70 hover:bg-white/10 hover:text-white" title="Se déconnecter" aria-label="Se déconnecter"><LogOut className="size-4" /></button>
         </div>
