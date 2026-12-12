@@ -637,6 +637,33 @@ export function updateLotInfo(s: AppState, ctx: Ctx, lotId: string, a: { expiryD
   return lot
 }
 
+/**
+ * Deux péremptions pour un même produit : sépare une partie d'un lot dans un autre lot
+ * (même coût d'achat, même emplacement). Le stock total ne change pas.
+ * Si un lot actif du produit a déjà cette date (et ce n° de lot), la quantité y est ajoutée.
+ */
+export function splitLot(s: AppState, ctx: Ctx, a: { lotId: string; locationId: string; quantityBase: number; expiryDate: string; batchNumber?: string }) {
+  authorize(s, ctx, 'lot.edit')
+  const lot = s.lots.find((l) => l.id === a.lotId)
+  if (!lot || lot.status !== 'active') throw new DomainError('NOT_FOUND', 'Lot introuvable.')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(a.expiryDate)) throw new DomainError('VALIDATION_ERROR', 'Date de péremption invalide.')
+  const bal = s.balances.find((b) => b.lotId === lot.id && b.locationId === a.locationId)?.quantityBase ?? 0
+  if (!(a.quantityBase > 0) || !Number.isInteger(a.quantityBase)) throw new DomainError('VALIDATION_ERROR', 'Quantité invalide.')
+  if (a.quantityBase > bal) throw new DomainError('STOCK_INSUFFICIENT', `Ce lot n'a que ${bal} u. à cet emplacement.`)
+  const batch = a.batchNumber?.trim() || undefined
+  if (a.expiryDate === lot.expiryDate && batch === lot.batchNumber) throw new DomainError('VALIDATION_ERROR', 'Indiquez une autre date de péremption (ou un autre n° de lot).')
+  let target = s.lots.find((l) => l.id !== lot.id && l.productId === lot.productId && l.status === 'active' && l.expiryDate === a.expiryDate && (l.batchNumber ?? undefined) === batch)
+  if (!target) {
+    target = { id: uid('lot_'), productId: lot.productId, splitFrom: lot.id, batchNumber: batch, expiryDate: a.expiryDate, purchasePriceBase: lot.purchasePriceBase, status: 'active', createdAt: ctx.now }
+    s.lots.push(target)
+  }
+  const reason = `Séparation de lot : ${a.quantityBase} u. avec péremption ${a.expiryDate}`
+  move(s, ctx, { productId: lot.productId, lotId: lot.id, locationId: a.locationId, type: 'adjustment', quantityDeltaBase: -a.quantityBase, reason, sourceType: 'lot_split', sourceId: target.id })
+  move(s, ctx, { productId: lot.productId, lotId: target.id, locationId: a.locationId, type: 'adjustment', quantityDeltaBase: a.quantityBase, reason, sourceType: 'lot_split', sourceId: lot.id })
+  audit(s, ctx, 'lot.split', 'lot', lot.id, { to: target.id, quantityBase: a.quantityBase, expiryDate: a.expiryDate })
+  return target
+}
+
 /** Droits temporaires d'un opérateur (Responsable uniquement). */
 export function setUserGrants(s: AppState, ctx: Ctx, userId: string, grants: string[], until?: string) {
   authorize(s, ctx, 'users.manage')

@@ -97,11 +97,13 @@ export function Stock() {
               <tr key={b.lotId + b.locationId} className="hover:bg-slate-50">
                 <td className="px-4 py-2.5"><Link to={`/produits/${p.id}`} className="font-medium text-navy hover:text-primary">{productLabel(p)}</Link></td>
                 <td className="px-4 py-2.5 font-mono text-xs">{lot.batchNumber}</td>
-                <td className="px-4 py-2.5 whitespace-nowrap"><span className={cx(isExpired(lot) ? 'text-danger font-medium' : daysUntil(lot.expiryDate) <= s.settings.expiryAlertDays && 'text-warning font-medium')}>{dateFr(lot.expiryDate)}</span>{isExpired(lot) && <Badge tone="danger">non vendable</Badge>}</td>
+                <td className="px-4 py-2.5 whitespace-nowrap">{can('lot.edit')
+                  ? <button type="button" title="Modifier la péremption" onClick={() => setLotEdit(lot.id)} className={cx('inline-flex items-center gap-1 rounded-lg px-1.5 -mx-1.5 py-0.5 ring-1 ring-primary/30 hover:bg-primary-50', isExpired(lot) ? 'text-danger font-medium' : daysUntil(lot.expiryDate) <= s.settings.expiryAlertDays ? 'text-warning font-medium' : 'text-primary')}>{dateFr(lot.expiryDate)} <Pencil className="size-3.5" /></button>
+                  : <span className={cx(isExpired(lot) ? 'text-danger font-medium' : daysUntil(lot.expiryDate) <= s.settings.expiryAlertDays && 'text-warning font-medium')}>{dateFr(lot.expiryDate)}</span>}{isExpired(lot) && <Badge tone="danger">non vendable</Badge>}</td>
                 <td className="px-4 py-2.5 text-slate-600">{s.locations.find((l) => l.id === b.locationId)?.name}</td>
                 <td className="px-4 py-2.5 tabular"><b className="text-navy">{b.quantityBase}</b> <span className="text-xs text-slate-400">{describeQty(p, b.quantityBase)}</span></td>
                 <td className="px-4 py-2.5 tabular text-slate-600">{money(b.quantityBase * lot.purchasePriceBase)}</td>
-                <td className="px-4 py-2.5 text-right whitespace-nowrap">{can('lot.edit') && <Button size="sm" variant="ghost" title="Modifier la péremption" onClick={() => setLotEdit(lot.id)}><Pencil className="size-4" /></Button>}{can('stock.transfer') && <Button size="sm" variant="ghost" title="Transférer" onClick={() => setTransfer({ lotId: lot.id, locationId: b.locationId })}><ArrowLeftRight className="size-4" /></Button>}</td>
+                <td className="px-4 py-2.5 text-right whitespace-nowrap">{can('stock.transfer') && <Button size="sm" variant="ghost" title="Transférer" onClick={() => setTransfer({ lotId: lot.id, locationId: b.locationId })}><ArrowLeftRight className="size-4" /></Button>}</td>
               </tr>
             ))}
           </Table>

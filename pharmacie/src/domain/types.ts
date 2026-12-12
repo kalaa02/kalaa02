@@ -84,6 +84,8 @@ export interface Lot {
   invoiceId?: string
   /** ligne de facture d'origine */
   invoiceLineId?: string
+  /** lot créé en séparant une partie d'un autre lot (péremption différente) */
+  splitFrom?: string
   batchNumber?: string
   expiryDate: string // YYYY-MM-DD
   purchasePriceBase: number
