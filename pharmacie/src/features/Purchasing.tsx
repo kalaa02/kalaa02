@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { TableImport } from './TableImport'
-import { ArrowLeft, Banknote, CalendarClock, Check, Pencil, FileSpreadsheet, FileText, FileUp, Phone, Plus, Sparkles, Trash2, Truck, Wand2, AlertTriangle, Mail, MapPin, StickyNote, Tag } from 'lucide-react'
+import { ArrowLeft, Banknote, CalendarClock, Check, Pencil, Split, FileSpreadsheet, FileText, FileUp, Phone, Plus, Sparkles, Trash2, Truck, Wand2, AlertTriangle, Mail, MapPin, StickyNote, Tag } from 'lucide-react'
 import { Badge, Button, Card, CardHeader, Empty, Field, Input, Modal, PageHeader, Progress, Select, Table, Tabs, cx } from '../components/ui'
 import { act, setRaw, useStore } from '../data/store'
 import { editValidatedInvoice, invoiceBalance, invoiceGross, invoicePaid, invoicePayStatus, registerPayment, saveInvoiceDraft, setSalePrice, validateInvoice, type InvoiceDraft } from '../data/services'
@@ -246,7 +246,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
             <CardHeader title="Lignes" subtitle={`${lines.length} ligne(s) · quantité, coût, lot et péremption`} action={<Button size="sm" icon={Plus} onClick={addLine}>Ligne</Button>} />
             {missingExpiry > 0 && (
               <div className="mx-4 mb-3 flex flex-wrap items-end gap-2 rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200">
-                <p className="flex-1 min-w-48 text-sm text-slate-600"><CalendarClock className="inline size-4 text-warning mr-1" /> {missingExpiry} ligne(s) sans date de péremption (obligatoire pour valider). Appliquer une même date :</p>
+                <p className="flex-1 min-w-48 text-sm text-slate-600"><CalendarClock className="inline size-4 text-warning mr-1" /> {missingExpiry} ligne(s) sans date de péremption (obligatoire pour valider). Deux dates pour un même produit ? Touchez <Split className="inline size-3.5" /> pour diviser la ligne. Appliquer une même date :</p>
                 <Input type="date" value={bulkExpiry} onChange={(e) => setBulkExpiry(e.target.value)} className="w-44" />
                 <Button size="sm" variant="secondary" disabled={!bulkExpiry} onClick={() => setLines((ls) => ls.map((l) => (l.expiryDate ? l : { ...l, expiryDate: bulkExpiry })))}>Aux lignes vides</Button>
               </div>
@@ -283,6 +283,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
                           {p && <>= {baseOf(l)} u. ({describeQty(p, baseOf(l))}) · {money(costBase(l))}/u. · prix de vente {p.salePriceBase > 0 ? `${money(p.salePriceBase)}/u.` : <span className="text-warning font-medium">à définir</span>} · <b className="text-navy">{money(l.qty * l.unitCost)}</b>
                             {costBase(l) > 0 && p.salePriceBase > 0 && costBase(l) >= p.salePriceBase && <span className="text-danger font-medium"> · coût ≥ prix de vente !</span>}</>}
                           </span>
+                          {l.qty > 1 && <Button variant="ghost" title="Deux dates de péremption : diviser cette ligne en deux" aria-label="Diviser la ligne" onClick={() => setLines((ls) => ls.flatMap((x) => x.key !== l.key ? [x] : [{ ...x, qty: x.qty - Math.floor(x.qty / 2) }, { ...x, key: uid(), lineId: undefined, qty: Math.floor(x.qty / 2), expiryDate: '', batchNumber: '', flag: undefined, note: undefined }]))}><Split className="size-4" /></Button>}
                           <Button variant="ghost" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))} aria-label="Supprimer la ligne"><Trash2 className="size-4" /></Button>
                         </div>
                       </div>

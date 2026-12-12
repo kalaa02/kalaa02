@@ -98,3 +98,21 @@ describe("nom de l'unité de vente", () => {
     expect(unitWord(undefined, 'unit', 2)).toBe('unités')
   })
 })
+
+describe('deux péremptions pour un même produit', () => {
+  it("l'opérateur sépare une partie d'un lot ; la vente prend d'abord la plus proche", () => {
+    const { s, opCtx, ctx, a, loc } = setup()
+    const lot = s.lots.find((l) => l.productId === a.id)!
+    const total = () => s.balances.filter((b) => b.productId === a.id).reduce((x, b) => x + b.quantityBase, 0)
+    const nl = S.splitLot(s, opCtx, { lotId: lot.id, locationId: loc, quantityBase: 12, expiryDate: '2027-03-31' })
+    expect(total()).toBe(30)
+    expect(s.balances.find((b) => b.lotId === nl.id)!.quantityBase).toBe(12)
+    expect(nl.purchasePriceBase).toBe(lot.purchasePriceBase)
+    // même date une 2e fois : regroupé dans le même lot
+    expect(S.splitLot(s, opCtx, { lotId: lot.id, locationId: loc, quantityBase: 3, expiryDate: '2027-03-31' }).id).toBe(nl.id)
+    expect(() => S.splitLot(s, opCtx, { lotId: lot.id, locationId: loc, quantityBase: 99, expiryDate: '2027-04-30' })).toThrow(/que 15/)
+    expect(() => S.splitLot(s, opCtx, { lotId: lot.id, locationId: loc, quantityBase: 1, expiryDate: lot.expiryDate })).toThrow(/autre date/)
+    const sale = S.createSale(s, ctx, { lines: [{ productId: a.id, unit: 'unit', qty: 5 }], locationId: loc, operationId: 'z' })
+    expect(sale.items[0].allocations[0].lotId).toBe(nl.id) // mars 2027 avant janvier 2028
+  })
+})

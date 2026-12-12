@@ -6,7 +6,7 @@ import type { AppState, Product, ProductUnit, UnitType } from '../domain/types'
 import { DomainError, EXPENSE_CATEGORIES, dayOf, normalize, similarity, todayISO } from '../domain/rules'
 import { uid } from '../domain/format'
 import { matchProduct } from '../domain/journalText'
-import { addExpense, addOpeningStock, createJournalSale, previewSale, saveProduct, validateInvoice, type Ctx, type JournalLine } from './services'
+import { addExpense, addOpeningStock, can, createJournalSale, previewSale, saveProduct, updateLotInfo, validateInvoice, type Ctx, type JournalLine } from './services'
 import { findProductByName, guessForm, importInvoices, type ImportInvoice } from './importInvoices'
 
 export type TableKind = 'products' | 'sales' | 'invoices' | 'expenses'
@@ -19,7 +19,7 @@ const F = (key: string, label: string, synonyms: string[], extra: Partial<FieldD
 
 export const KINDS: Record<TableKind, { label: string; text: string; fields: FieldDef[] }> = {
   products: {
-    label: 'Produits', text: 'Catalogue : nom, prix de vente, conditionnement, code-barres, stock actuel.',
+    label: 'Produits', text: 'Catalogue : nom, prix de vente, conditionnement, code-barres, stock actuel et sa date de péremption (une ligne par date si plusieurs).',
     fields: [
       F('name', 'Produit', ['produit', 'designation', 'article', 'libelle', 'nom', 'medicament', 'nom du produit', 'description', 'item'], { required: true }),
       F('dosage', 'Dosage', ['dosage', 'dose']),
@@ -227,6 +227,15 @@ export function buildPreview(s: AppState, kind: TableKind, rows: Cell[][], heade
           if (row.productId) warn('Produit existant : ce stock sera AJOUTÉ au stock déjà enregistré.')
         }
       }
+      // Produit existant, date sans quantité : on corrige la péremption de son stock
+      if (row.productId && !row.qty && cellText(v.expiry)) {
+        row.expiry = parseDate(v.expiry)
+        const lots = activeLotsOf(s, row.productId)
+        if (!row.expiry) err(`Date de péremption illisible : « ${cellText(v.expiry)} ».`)
+        else if (lots.length === 1) { if (lots[0].expiryDate !== row.expiry) warn(`Péremption du stock changée : ${lots[0].expiryDate.split('-').reverse().join('/')} → ${row.expiry.split('-').reverse().join('/')}.`) }
+        else if (lots.length > 1) warn('Plusieurs lots en stock : date non appliquée (modifiez-la dans la fiche produit → Péremptions).')
+        else warn('Aucun stock : la date sera utilisée seulement si une quantité est indiquée.')
+      }
       if (cellText(v.saleUnit) && !parseUnit(v.saleUnit)) warn(`Unité « ${cellText(v.saleUnit)} » non reconnue : unité par défaut utilisée.`)
       if (row.productId && !row.isNew) row.messages.unshift('Mise à jour du produit existant.')
       if (!(price > 0) && row.isNew) warn('Sans prix de vente : le produit ne pourra pas être vendu.')
@@ -294,6 +303,18 @@ export function buildPreview(s: AppState, kind: TableKind, rows: Cell[][], heade
     out.push(row)
   })
 
+  // Produits : un même nouveau produit sur plusieurs lignes = un produit, un lot par date
+  if (kind === 'products') {
+    const first = new Map<string, number>()
+    for (const r of out) {
+      if (!r.isNew || !r.include) continue
+      const k = normalize(`${cellText(r.v.name)} ${cellText(r.v.dosage)}`)
+      const f = first.get(k)
+      if (f === undefined) first.set(k, r.line)
+      else { r.messages = r.messages.filter((m) => !m.startsWith('Nouveau produit')); r.messages.unshift(`Même produit que la ligne ${f} : stock ajouté avec cette autre date de péremption.`) }
+    }
+  }
+
   // Ventes : contrôle du stock par journée (FEFO), comme à la caisse
   if (kind === 'sales') {
     for (const [, group] of groupBy(out.filter((r) => r.include && r.productId), (r) => r.date!)) {
@@ -348,12 +369,18 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
       if (c.archived) c.archived = false
       return c.id
     }
+    const createdHere = new Map<string, Product>()
     for (const r of rs) {
       const v = r.v
       const code = cellText(v.barcode).replace(/\.0$/, '')
       const saleUnit = parseUnit(v.saleUnit)
       let p: Product
-      if (r.productId && !r.isNew) {
+      const sameKey = normalize(`${cellText(v.name)} ${cellText(v.dosage)}`)
+      const again = r.isNew ? createdHere.get(sameKey) : undefined
+      if (again) {
+        // même produit sur plusieurs lignes (une par date de péremption) : un seul produit, plusieurs lots
+        p = again
+      } else if (r.productId && !r.isNew) {
         const ex = s.products.find((x) => x.id === r.productId)!
         const unit = saleUnit && ex.units.some((u) => u.unitType === saleUnit) ? saleUnit : (ex.units.find((u) => u.isDefaultSaleUnit) ?? ex.units[0]).unitType
         const factor = ex.units.find((u) => u.unitType === unit)!.factorToBaseUnit
@@ -371,11 +398,18 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
         p = saveProduct(s, ctx, {
           name, dosage: cellText(v.dosage), form: cellText(v.form) || guessForm(name), categoryId: catByName(cellText(v.category)),
           salePriceBase: (r.unitPrice ?? 0) / def.factorToBaseUnit, threshold: Math.max(0, parseAmount(v.threshold) || 0) * def.factorToBaseUnit,
-          controlled: false, barcodes: code ? [code] : [], aliases: [], units,
+          controlled: false, barcodes: code && !s.products.some((x) => x.barcodes.includes(code)) ? [code] : [], aliases: [], units,
         })
+        createdHere.set(sameKey, p)
         res.created++
       }
-      if (r.qty && r.qty > 0 && r.expiry) {
+      if (!r.isNew && !r.qty && r.expiry) {
+        const lots = activeLotsOf(s, p.id)
+        if (lots.length === 1 && lots[0].expiryDate !== r.expiry) { updateLotInfo(s, ctx, lots[0].id, { expiryDate: r.expiry }); res.detail.push(`${p.name} : péremption mise au ${r.expiry.split('-').reverse().join('/')}.`) }
+      }
+      if (r.qty && r.qty > 0 && r.expiry && !r.isNew && !again && !can(s, ctx.actor, 'stock.adjust')) {
+        res.skipped++; res.detail.push(`${p.name} : stock non ajouté (produit existant : droit « Corriger le stock » nécessaire).`)
+      } else if (r.qty && r.qty > 0 && r.expiry) {
         const su = parseUnit(v.stockUnit)
         const unit = su && p.units.some((u) => u.unitType === su) ? su : p.units.some((u) => u.unitType === 'box') ? 'box' : p.units[0].unitType
         const factor = p.units.find((u) => u.unitType === unit)!.factorToBaseUnit
@@ -439,6 +473,7 @@ export const TEMPLATES: Record<TableKind, { headers: string[]; rows: (string | n
     headers: ['Produit', 'Dosage', 'Forme', 'Catégorie', 'Prix de vente', 'Vendu à la', 'Unités par boîte', 'Unités par plaquette', 'Code-barres', 'Stock actuel', 'Stock compté en', 'Péremption', "Prix d'achat"],
     rows: [
       ['Paracétamol', '500 mg', 'Comprimé', 'Antalgiques', 500, 'plaquette', 100, 10, '', 5, 'boîte', '31/12/2027', 3500],
+      ['Paracétamol', '500 mg', 'Comprimé', 'Antalgiques', 500, 'plaquette', 100, 10, '', 3, 'boîte', '30/06/2028', 3500],
       ['Sirop contre la toux', '125 ml', 'Sirop', '', 4500, 'unité', '', '', '', 12, 'unité', '06/2027', 3000],
     ],
   },
@@ -454,4 +489,9 @@ export const TEMPLATES: Record<TableKind, { headers: string[]; rows: (string | n
     headers: ['Date', 'Montant', 'Motif', 'Catégorie'],
     rows: [['10/12/2026', 15000, 'Carburant générateur', 'Électricité / générateur'], ['10/12/2026', 3000, 'Transport livraison', 'Transport']],
   },
+}
+
+/** Lots actifs (non archivés) ayant du stock. */
+function activeLotsOf(s: AppState, productId: string) {
+  return s.lots.filter((l) => l.productId === productId && l.status === 'active' && s.balances.some((b) => b.lotId === l.id && b.quantityBase > 0))
 }
