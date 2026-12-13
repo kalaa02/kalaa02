@@ -1,3 +1,4 @@
+import { findByCode, parseGs1, productCode } from '../domain/gs1'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Camera, Minus, Mic, MicOff, Plus, Printer, ScanBarcode, Search, Share2, ShieldAlert, ShoppingCart, Trash2, Check, WifiOff, X, Lock, Link2, PackagePlus } from 'lucide-react'
 import { Badge, Button, Card, Empty, Field, Input, Modal, Select, Textarea, cx } from '../components/ui'
@@ -73,10 +74,10 @@ export function Pos() {
   }, [])
 
   const onCode = useCallback((code: string) => {
-    const p = getState().products.find((x) => x.barcodes.includes(code.trim()))
+    const p = findByCode(getState().products, code)
     if (p) { add(p.id); return `${productLabel(p)} ajouté` }
     setScan(false)
-    setUnknown(code.trim())
+    setUnknown(productCode(code))
     return `Code ${code} inconnu`
   }, [add])
 
@@ -84,9 +85,9 @@ export function Pos() {
   const submitQuery = useCallback((text: string) => {
     const st = getState()
     const code = text.trim()
-    const exact = st.products.find((p) => p.barcodes.includes(code))
+    const exact = code ? findByCode(st.products, code) : undefined
     if (exact) { add(exact.id); setQ(''); return true }
-    if (/^\d{6,}$/.test(code)) { setUnknown(code); setQ(''); return true }
+    if (/^\d{6,}$/.test(code) || parseGs1(code)) { setUnknown(productCode(code)); setQ(''); return true }
     return false
   }, [add])
 
@@ -188,10 +189,14 @@ export function Pos() {
                 const elsewhere = st <= 0 ? sellableQty(p.id, s.balances, s.lots) : 0
                 const cat = s.categories.find((c) => c.id === p.categoryId)
                 const def = (p.units.find((x) => x.isDefaultSaleUnit) ?? p.units[0]).unitType
-                const inCart = cart.filter((l) => l.productId === p.id).length > 0
+                const lineIdx = cart.findIndex((l) => l.productId === p.id)
+                const inCart = lineIdx >= 0
+                const line = cart[lineIdx]
+                const tap = () => { add(p.id, parsed.unit, parsed.qty); if (parsed.qty > 1 || parsed.unit) setQ('') }
+                const bump = (d: number) => setCart((c) => c.flatMap((x, k) => (k !== lineIdx ? [x] : x.qty + d <= 0 ? [] : [{ ...x, qty: x.qty + d }])))
                 return (
-                  <button key={p.id} onClick={() => { add(p.id, parsed.unit, parsed.qty); if (parsed.qty > 1 || parsed.unit) setQ('') }}
-                    className={cx('group relative text-left rounded-2xl bg-white p-3.5 shadow-card ring-1 transition hover:-translate-y-0.5 hover:shadow-lift',
+                  <div key={p.id} role="button" tabIndex={0} onClick={tap} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tap() } }}
+                    className={cx('group relative cursor-pointer select-none text-left rounded-2xl bg-white p-3.5 shadow-card ring-1 transition hover:-translate-y-0.5 hover:shadow-lift',
                       inCart ? 'ring-2 ring-primary' : 'ring-slate-900/5', st <= 0 && 'opacity-60')}>
                     <div className="flex items-center justify-between gap-2">
                       <span className="size-2 rounded-full" style={{ background: cat?.color }} />
@@ -206,8 +211,14 @@ export function Pos() {
                       </div>
                       <Badge tone={st <= 0 ? (elsewhere > 0 ? 'warning' : 'danger') : st <= p.threshold ? 'warning' : 'success'}>{st <= 0 ? (elsewhere > 0 ? 'Autre empl.' : 'Rupture') : `${st}`}</Badge>
                     </div>
-                    <span className="absolute right-3 top-3 grid size-7 place-items-center rounded-full bg-primary text-white opacity-0 group-hover:opacity-100 transition"><Plus className="size-4" /></span>
-                  </button>
+                    {inCart ? (
+                      <div className="mt-2.5 flex items-center justify-between rounded-xl bg-primary-50 ring-1 ring-primary/20" onClick={(e) => e.stopPropagation()}>
+                        <button type="button" className="grid size-9 place-items-center text-primary" onClick={() => bump(-1)} aria-label={`Un de moins : ${productLabel(p)}`}>{line.qty <= 1 ? <Trash2 className="size-4" /> : <Minus className="size-4" />}</button>
+                        <span className="text-sm font-bold text-navy tabular">{line.qty} <span className="text-[11px] font-normal text-slate-500">{unitWord(p, line.unit, line.qty)}</span></span>
+                        <button type="button" className="grid size-9 place-items-center text-primary" onClick={() => bump(1)} aria-label={`Un de plus : ${productLabel(p)}`}><Plus className="size-4" /></button>
+                      </div>
+                    ) : <span className="absolute right-3 top-3 grid size-7 place-items-center rounded-full bg-primary text-white opacity-0 group-hover:opacity-100 transition"><Plus className="size-4" /></span>}
+                  </div>
                 )
               })}
             </div>

@@ -1,3 +1,4 @@
+import { findByCode, parseGs1 } from '../domain/gs1'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, ClipboardCheck, EyeOff, Lock, Plus, ScanBarcode, CheckCircle2, Trash2 } from 'lucide-react'
@@ -90,7 +91,11 @@ export function InventorySessionPage() {
 
   const onScan = () => {
     const n = normalize(scan)
-    const hit = rows.find(({ p, lot }) => p.barcodes.includes(scan.trim()) || normalize(lot?.batchNumber ?? '') === n) ?? rows.find(({ p }) => normalize(p.name).includes(n))
+    // DataMatrix GS1 : produit + lot + péremption → la ligne exacte du lot si elle existe
+    const g = parseGs1(scan)
+    const prod = findByCode(rows.map(({ p }) => p), scan)
+    const hit = (prod && (rows.find(({ p, lot }) => p.id === prod.id && !!g && ((!!g.batch && lot?.batchNumber === g.batch) || (!!g.expiry && lot?.expiryDate === g.expiry))) ?? rows.find(({ p }) => p.id === prod.id)))
+      ?? rows.find(({ lot }) => normalize(lot?.batchNumber ?? '') === n) ?? rows.find(({ p }) => normalize(p.name).includes(n))
     if (!hit) return toast('Aucune ligne ne correspond dans ce périmètre.', 'danger')
     setFocus(hit.idx)
     setFilter('all')

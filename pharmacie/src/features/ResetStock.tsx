@@ -7,7 +7,7 @@ import { productLabel } from '../data/selectors'
 import { describeQty } from '../domain/rules'
 import { dateFr, money } from '../domain/format'
 
-export interface ResetTarget { productIds?: string[]; lines?: { lotId: string; locationId: string }[] }
+export interface ResetTarget { all?: boolean; productIds?: string[]; lines?: { lotId: string; locationId: string }[] }
 
 /** Barre affichée quand des lignes sont cochées. */
 export function SelectionBar({ count, onReset, onClear }: { count: number; onReset: () => void; onClear: () => void }) {
@@ -27,15 +27,17 @@ export function ResetStockModal({ target, onClose, onDone }: { target: ResetTarg
   const [reason, setReason] = useState('')
   const products = new Set(target.productIds ?? [])
   const lines = new Set((target.lines ?? []).map((l) => l.lotId + '|' + l.locationId))
-  const hit = s.balances.filter((b) => b.quantityBase > 0 && (products.has(b.productId) || lines.has(b.lotId + '|' + b.locationId)))
+  const [confirmAll, setConfirmAll] = useState('')
+  const hit = s.balances.filter((b) => b.quantityBase > 0 && (target.all || products.has(b.productId) || lines.has(b.lotId + '|' + b.locationId)))
   const lot = (id: string) => s.lots.find((l) => l.id === id)
   const value = hit.reduce((a, b) => a + b.quantityBase * (lot(b.lotId)?.purchasePriceBase ?? 0), 0)
 
   return (
-    <Modal open onClose={onClose} title="Remettre à zéro les quantités sélectionnées" subtitle="Seules les lignes ci-dessous sortent du stock. Le reste n'est pas touché."
+    <Modal open onClose={onClose} title={target.all ? 'Remettre tout le stock à zéro' : 'Remettre à zéro les quantités sélectionnées'}
+      subtitle={target.all ? 'Seules les quantités sont effacées : produits, prix, catégories, factures, ventes et historique sont conservés.' : "Seules les lignes ci-dessous sortent du stock. Le reste n'est pas touché."}
       footer={<>
         <Button variant="secondary" onClick={onClose}>Annuler</Button>
-        <Button variant="danger" icon={Eraser} disabled={!hit.length || reason.trim().length < 3}
+        <Button variant="danger" icon={Eraser} disabled={!hit.length || reason.trim().length < 3 || (!!target.all && confirmAll.trim().toUpperCase() !== 'ZERO')}
           onClick={() => { if (act((d, c) => resetStock(d, c, { ...target, reason }), { success: 'Quantités remises à zéro.' }) !== undefined) onDone() }}>
           Remettre {hit.length} ligne{hit.length > 1 ? 's' : ''} à zéro
         </Button>
@@ -59,6 +61,11 @@ export function ResetStockModal({ target, onClose, onDone }: { target: ResetTarg
       <Field label="Motif (obligatoire)" className="mt-4">
         <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex. erreur d'import, stock recompté, produits cassés…" autoFocus />
       </Field>
+      {target.all && hit.length > 0 && (
+        <Field label={<>Pour confirmer, tapez <b>ZERO</b></>} className="mt-3">
+          <Input value={confirmAll} onChange={(e) => setConfirmAll(e.target.value)} placeholder="ZERO" className="font-mono uppercase" aria-label="Confirmation" />
+        </Field>
+      )}
     </Modal>
   )
 }

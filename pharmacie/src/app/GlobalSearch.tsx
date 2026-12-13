@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Boxes, CornerDownLeft, FileText, Package, Receipt, Search, Truck, type LucideIcon } from 'lucide-react'
 import { useStore } from '../data/store'
 import { normalize } from '../domain/rules'
+import { findByCode } from '../domain/gs1'
 import { productLabel, useStockMap } from '../data/selectors'
 import { dateFr, money } from '../domain/format'
 import { Badge, cx } from '../components/ui'
@@ -25,8 +26,10 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
     const words = n.split(/\s+/)
     const match = (hay: string) => { const h = normalize(hay); return words.every((w) => h.includes(w)) }
     const out: Hit[] = []
+    const byCode = q.trim().length >= 6 ? findByCode(s.products, q) : undefined
+    if (byCode) out.push(productHit(byCode.id))
     for (const p of s.products) {
-      if (match(`${p.name} ${p.dosage} ${p.form} ${p.aliases.join(' ')} ${p.barcodes.join(' ')}`)) out.push(productHit(p.id))
+      if (p.id !== byCode?.id && match(`${p.name} ${p.dosage} ${p.form} ${p.aliases.join(' ')} ${p.barcodes.join(' ')}`)) out.push(productHit(p.id))
     }
     for (const l of s.lots) {
       if (l.batchNumber && match(l.batchNumber)) {

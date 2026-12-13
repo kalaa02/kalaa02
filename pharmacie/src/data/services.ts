@@ -1,11 +1,12 @@
 // Services métier — fonctions qui mutent un brouillon d'état de manière atomique.
 // Si une fonction lève une DomainError, le brouillon est abandonné (aucune écriture partielle).
 import type {
-  AppState, Category, Invoice, InvoiceLine, InventorySession, MovementType, PackagingPreset, Product, ProductUnit, Role, Sale, SaleItem,
+  AppState, Category, Invoice, InvoiceLine, InventorySession, Lot, MovementType, PackagingPreset, Product, ProductUnit, Role, Sale, SaleItem,
   StockMovement, UnitType, User,
 } from '../domain/types'
 import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice } from '../domain/rules'
 import { uid } from '../domain/format'
+import { codeKey, findByCode, productCode } from '../domain/gs1'
 
 export interface Ctx { actor: User; now: string; online: boolean }
 
@@ -114,8 +115,9 @@ export interface ProductInput {
 }
 
 export function findDuplicates(s: AppState, name: string, barcodes: string[], excludeId?: string) {
+  const keys = new Set(barcodes.filter((b) => b.trim()).map((b) => codeKey(productCode(b))))
   return s.products.filter((p) => p.id !== excludeId && (
-    similarity(`${p.name} ${p.dosage}`, name) > 0.82 || p.barcodes.some((b) => barcodes.includes(b))))
+    similarity(`${p.name} ${p.dosage}`, name) > 0.82 || p.barcodes.some((b) => keys.has(codeKey(productCode(b))))))
 }
 
 export function saveProduct(s: AppState, ctx: Ctx, input: ProductInput, id?: string): Product {
@@ -125,8 +127,10 @@ export function saveProduct(s: AppState, ctx: Ctx, input: ProductInput, id?: str
   if (!(input.salePriceBase >= 0)) throw new DomainError('VALIDATION_ERROR', 'Le prix de vente ne peut pas être négatif.')
   if (input.units.length === 0 || input.units.some((u) => !(u.factorToBaseUnit > 0) || !Number.isInteger(u.factorToBaseUnit)))
     throw new DomainError('VALIDATION_ERROR', 'Les facteurs de conversion doivent être des entiers positifs.')
-  const codes = input.barcodes.map((b) => b.trim()).filter(Boolean)
-  const clash = s.products.find((p) => p.id !== id && p.barcodes.some((b) => codes.includes(b)))
+  // Un DataMatrix complet collé dans le champ : on garde le code produit (GTIN), pas le lot ni la série.
+  const codes = [...new Set(input.barcodes.map((b) => productCode(b)).filter(Boolean))]
+  const keys = new Set(codes.map(codeKey))
+  const clash = s.products.find((p) => p.id !== id && p.barcodes.some((b) => keys.has(codeKey(b))))
   if (clash) throw new DomainError('DUPLICATE_SUSPECTED', `Code-barres déjà utilisé par « ${clash.name} ».`)
 
   if (id) {
@@ -247,22 +251,22 @@ export function setSellableStock(s: AppState, ctx: Ctx, a: {
 
 // Remise à zéro des quantités choisies : des produits entiers (tous lots, tous emplacements, périmés compris)
 // et/ou des lignes précises (lot × emplacement). Chaque sortie est un mouvement « Ajustement » traçable.
-export function resetStock(s: AppState, ctx: Ctx, a: { productIds?: string[]; lines?: { lotId: string; locationId: string }[]; reason: string }): number {
+export function resetStock(s: AppState, ctx: Ctx, a: { all?: boolean; productIds?: string[]; lines?: { lotId: string; locationId: string }[]; reason: string }): number {
   authorize(s, ctx, 'stock.adjust')
   const reason = a.reason.trim()
   if (reason.length < 3) throw new DomainError('VALIDATION_ERROR', 'Indiquez le motif de la remise à zéro.')
   const products = new Set(a.productIds ?? [])
   const lines = new Set((a.lines ?? []).map((l) => l.lotId + '|' + l.locationId))
-  if (!products.size && !lines.size) throw new DomainError('VALIDATION_ERROR', 'Aucune quantité sélectionnée.')
+  if (!a.all && !products.size && !lines.size) throw new DomainError('VALIDATION_ERROR', 'Aucune quantité sélectionnée.')
   let removed = 0
   const touched = new Set<string>()
-  for (const b of s.balances.filter((x) => x.quantityBase > 0 && (products.has(x.productId) || lines.has(x.lotId + '|' + x.locationId)))) {
+  for (const b of s.balances.filter((x) => x.quantityBase > 0 && (a.all || products.has(x.productId) || lines.has(x.lotId + '|' + x.locationId)))) {
     const qty = b.quantityBase
     move(s, ctx, { productId: b.productId, lotId: b.lotId, locationId: b.locationId, type: 'adjustment', quantityDeltaBase: -qty, reason, sourceType: 'stock_reset', sourceId: b.lotId })
     removed += qty
     touched.add(b.productId)
   }
-  if (removed) audit(s, ctx, 'stock.reset', 'product', [...touched].join(','), { products: touched.size, removed, reason })
+  if (removed) audit(s, ctx, 'stock.reset', 'product', [...touched].join(','), { all: !!a.all, products: touched.size, removed, reason })
   return removed
 }
 
@@ -326,9 +330,9 @@ export function saveCatalogLists(s: AppState, ctx: Ctx, a: { forms?: string[]; p
 /** Associe un code-barres scanné à un produit existant. */
 export function addBarcode(s: AppState, ctx: Ctx, productId: string, code: string) {
   authorize(s, ctx, 'catalog.edit')
-  const c = code.trim()
+  const c = productCode(code)
   if (!c) throw new DomainError('VALIDATION_ERROR', 'Code vide.')
-  const clash = s.products.find((p) => p.barcodes.includes(c))
+  const clash = findByCode(s.products, c)
   if (clash) throw new DomainError('DUPLICATE_SUSPECTED', `Code-barres déjà utilisé par « ${clash.name} ».`)
   const p = getProduct(s, productId)
   p.barcodes.push(c)
@@ -685,6 +689,81 @@ export function splitLot(s: AppState, ctx: Ctx, a: { lotId: string; locationId: 
   move(s, ctx, { productId: lot.productId, lotId: target.id, locationId: a.locationId, type: 'adjustment', quantityDeltaBase: a.quantityBase, reason, sourceType: 'lot_split', sourceId: lot.id })
   audit(s, ctx, 'lot.split', 'lot', lot.id, { to: target.id, quantityBase: a.quantityBase, expiryDate: a.expiryDate })
   return target
+}
+
+export interface ExpiryScanEntry { expiryDate: string; batchNumber?: string; quantityBase: number }
+export interface ExpiryScanResult { moved: number; added: number; removed: number; shortfall: number; unscanned: number }
+
+/**
+ * Péremptions scannées pour un produit à un emplacement : le stock existant est réparti sur les dates lues
+ * (lots créés si besoin, mouvements « Ajustement » tracés). Options (droit « Corriger le stock ») :
+ * ajouter ce qui manque, retirer ce qui n'a pas été scanné (comme un comptage).
+ */
+export function applyExpiryScan(s: AppState, ctx: Ctx, a: { productId: string; locationId: string; entries: ExpiryScanEntry[]; addMissing?: boolean; removeUnscanned?: boolean }): ExpiryScanResult {
+  authorize(s, ctx, 'lot.edit')
+  if (a.addMissing || a.removeUnscanned) authorize(s, ctx, 'stock.adjust')
+  const p = getProduct(s, a.productId)
+  if (!s.locations.some((l) => l.id === a.locationId)) throw new DomainError('NOT_FOUND', 'Emplacement introuvable.')
+  // regroupe les lignes identiques (même date, même lot)
+  const merged = new Map<string, ExpiryScanEntry>()
+  for (const e of a.entries) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(e.expiryDate)) throw new DomainError('VALIDATION_ERROR', 'Date de péremption invalide.')
+    if (!(e.quantityBase > 0) || !Number.isInteger(e.quantityBase)) continue
+    const batch = e.batchNumber?.trim() || undefined
+    const k = e.expiryDate + '|' + (batch ?? '')
+    const m = merged.get(k)
+    if (m) m.quantityBase += e.quantityBase
+    else merged.set(k, { expiryDate: e.expiryDate, batchNumber: batch, quantityBase: e.quantityBase })
+  }
+  if (!merged.size) throw new DomainError('VALIDATION_ERROR', 'Aucune quantité scannée.')
+  const bal = (lotId: string) => s.balances.find((b) => b.lotId === lotId && b.locationId === a.locationId)?.quantityBase ?? 0
+  const lots = () => s.lots.filter((l) => l.productId === p.id && l.status === 'active')
+  const lastCost = [...s.lots].filter((l) => l.productId === p.id).sort((x, y) => y.createdAt.localeCompare(x.createdAt))[0]?.purchasePriceBase ?? 0
+  const reason = 'Péremptions scannées'
+  const mv = (lotId: string, d: number, src = 'expiry_scan') => move(s, ctx, { productId: p.id, lotId, locationId: a.locationId, type: 'adjustment', quantityDeltaBase: d, reason, sourceType: src, sourceId: p.id })
+
+  // 1. lot cible de chaque date scannée
+  const targets: { lot: Lot; qty: number }[] = []
+  for (const e of merged.values()) {
+    let lot = lots().find((l) => l.expiryDate === e.expiryDate && (l.batchNumber ?? undefined) === e.batchNumber && !targets.some((t) => t.lot.id === l.id))
+      ?? lots().find((l) => l.expiryDate === e.expiryDate && !l.batchNumber && !targets.some((t) => t.lot.id === l.id))
+    if (lot && e.batchNumber && !lot.batchNumber) lot.batchNumber = e.batchNumber
+    if (!lot) {
+      lot = { id: uid('lot_'), productId: p.id, batchNumber: e.batchNumber, expiryDate: e.expiryDate, purchasePriceBase: lastCost, status: 'active', createdAt: ctx.now }
+      s.lots.push(lot)
+    }
+    targets.push({ lot, qty: e.quantityBase })
+  }
+  // ce qu'un lot détient au-delà de ce qui a été scanné à sa date
+  const spare = (id: string) => bal(id) - targets.filter((t) => t.lot.id === id).reduce((x, t) => x + t.qty, 0)
+  const r: ExpiryScanResult = { moved: 0, added: 0, removed: 0, shortfall: 0, unscanned: 0 }
+
+  // 2. le stock des autres lots (non scannés) passe sur les dates lues
+  for (const t of targets) {
+    let need = t.qty - bal(t.lot.id)
+    if (need <= 0) continue
+    const sources = lots().filter((l) => l.id !== t.lot.id && spare(l.id) > 0).sort((x, y) => x.expiryDate.localeCompare(y.expiryDate))
+    for (const src of sources) {
+      const take = Math.min(need, spare(src.id))
+      if (t.lot.purchasePriceBase === 0 && src.purchasePriceBase) t.lot.purchasePriceBase = src.purchasePriceBase
+      mv(src.id, -take); mv(t.lot.id, take)
+      r.moved += take; need -= take
+      if (!need) break
+    }
+    if (need > 0) {
+      if (a.addMissing) { mv(t.lot.id, need, 'stock_correction'); r.added += need } else r.shortfall += need
+    }
+  }
+
+  // 3. reste non scanné : conservé, ou retiré si demandé
+  for (const l of lots()) {
+    const t = targets.find((x) => x.lot.id === l.id)
+    const extra = bal(l.id) - (t ? t.qty : 0)
+    if (extra <= 0) continue
+    if (a.removeUnscanned) { mv(l.id, -extra, 'stock_correction'); r.removed += extra } else r.unscanned += extra
+  }
+  audit(s, ctx, 'lot.expiry_scan', 'product', p.id, { locationId: a.locationId, entries: [...merged.values()], ...r })
+  return r
 }
 
 /** Droits temporaires d'un opérateur (Responsable uniquement). */

@@ -127,3 +127,15 @@ export async function readInvoiceFiles(files: File[], onProgress: OnProgress, sc
   }
   return out
 }
+
+/** Texte d'une photo d'emballage (ex. la mention « EXP 03/2027 ») : mode « texte épars », plus adapté qu'à une facture. */
+export async function readImageText(file: File, onProgress: OnProgress = () => {}): Promise<string> {
+  const worker = await makeWorker(onProgress, () => 'Photo')
+  try {
+    await worker.setParameters({ tessedit_pageseg_mode: '11' as never })
+    const img = await loadImage(file)
+    const c = toCanvas(img, img.naturalWidth, img.naturalHeight, 1800)
+    const a = (await worker.recognize(c)).data.text
+    return a
+  } finally { await worker.terminate() }
+}
