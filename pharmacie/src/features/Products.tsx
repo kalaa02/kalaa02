@@ -1,9 +1,13 @@
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ProductForm } from './ProductForm'
-import { Download, FileSpreadsheet, Lock, Package, Plus, Search, Tags } from 'lucide-react'
+import { Camera, Download, Eraser, FileSpreadsheet, Lock, Package, Plus, Search, Tags } from 'lucide-react'
 import { CatalogSettings } from './CatalogSettings'
 import { TableImport } from './TableImport'
+import { ResetStockModal, SelectionBar } from './ResetStock'
+import { CameraScanner } from '../components/CameraScanner'
+import { findByCode } from '../domain/gs1'
+import { getState, toast } from '../data/store'
 import { Badge, Button, Card, Empty, Input, PageHeader, Progress, Select, Table, Tabs } from '../components/ui'
 import { useStore } from '../data/store'
 import { productLabel, useCan, useStockMap } from '../data/selectors'
@@ -26,6 +30,12 @@ export function Products() {
   const [editing, setEditing] = useState<Product | 'new' | null>(null)
   const [importing, setImporting] = useState(false)
   const [catalog, setCatalog] = useState(false)
+  const [scanning, setScanning] = useState(false)
+  const [newCode, setNewCode] = useState<string | undefined>()
+  const [sel, setSel] = useState<Set<string>>(new Set())
+  const [resetting, setResetting] = useState<false | 'sel' | 'all'>(false)
+  const canReset = can('stock.adjust')
+  const toggle = (id: string) => { const n = new Set(sel); if (n.has(id)) n.delete(id); else n.add(id); setSel(n) }
 
   const counts = useMemo(() => ({
     all: s.products.filter((p) => p.active).length,
@@ -55,9 +65,11 @@ export function Products() {
         actions={<>
           <Button variant="secondary" icon={Download} onClick={() => downloadCsv('catalogue', ['Produit', 'Dosage', 'Forme', 'Catégorie', 'Prix unité (FC)', 'Stock vendable', 'Seuil', 'Contrôlé', 'Codes-barres'],
             list.map((p) => [p.name, p.dosage, p.form, s.categories.find((c) => c.id === p.categoryId)?.name ?? '', p.salePriceBase, stock.get(p.id) ?? 0, p.threshold, p.controlled ? 'oui' : 'non', p.barcodes.join(' ')]))}>Exporter</Button>
+          {canReset && <Button variant="secondary" icon={Eraser} onClick={() => setResetting('all')}>Tout le stock à zéro</Button>}
           {can('catalog.edit') && <Button variant="secondary" icon={Tags} onClick={() => setCatalog(true)}>Catégories & conditionnements</Button>}
           {can('catalog.edit') && <Button variant="secondary" icon={FileSpreadsheet} onClick={() => setImporting(true)}>Importer Excel</Button>}
-          {can('catalog.edit') && <Button icon={Plus} onClick={() => setEditing('new')}>Nouveau produit</Button>}
+          <Button variant="secondary" icon={Camera} onClick={() => setScanning(true)}>Scanner</Button>
+          {can('catalog.edit') && <Button icon={Plus} onClick={() => { setNewCode(undefined); setEditing('new') }}>Nouveau produit</Button>}
         </>} />
       <Card>
         <div className="flex flex-col lg:flex-row gap-3 p-4 border-b border-slate-100">
@@ -80,7 +92,11 @@ export function Products() {
           </div>
         </div>
         {list.length === 0 ? <Empty icon={Package} title="Aucun produit" text="Modifiez les filtres ou créez un produit." /> : (
-          <Table head={['Produit', 'Catégorie', 'Prix', 'Stock vendable', 'Statut']}>
+          <>
+          {canReset && <SelectionBar count={sel.size} onReset={() => setResetting('sel')} onClear={() => setSel(new Set())} />}
+          <Table head={[...(canReset ? [<input key="all" type="checkbox" className="size-4 accent-primary align-middle" aria-label="Tout sélectionner"
+            checked={list.length > 0 && list.every((p) => sel.has(p.id))}
+            onChange={(e) => setSel(e.target.checked ? new Set([...sel, ...list.map((p) => p.id)]) : new Set([...sel].filter((id) => !list.some((p) => p.id === id))))} />] : []), 'Produit', 'Catégorie', 'Prix', 'Stock vendable', 'Statut']}>
             {list.map((p) => {
               const st = stock.get(p.id) ?? 0
               const c = s.categories.find((x) => x.id === p.categoryId)
@@ -88,6 +104,8 @@ export function Products() {
               const tone = st <= 0 ? 'danger' : st <= p.threshold ? 'warning' : 'success'
               return (
                 <tr key={p.id} className="hover:bg-slate-50 cursor-pointer" onClick={() => nav(`/produits/${p.id}`)}>
+                  {canReset && <td className="pl-4 pr-0 py-3 w-8" onClick={(e) => e.stopPropagation()}>
+                    <input type="checkbox" className="size-4 accent-primary" aria-label={`Sélectionner ${productLabel(p)}`} checked={sel.has(p.id)} onChange={() => toggle(p.id)} /></td>}
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-3">
                       <span className="grid size-10 place-items-center rounded-xl text-white font-bold text-sm shrink-0" style={{ background: `linear-gradient(135deg, ${c?.color ?? '#16697A'}, #12344D)` }}>{p.name[0]}</span>
@@ -108,11 +126,19 @@ export function Products() {
               )
             })}
           </Table>
+          </>
         )}
       </Card>
+      <CameraScanner open={scanning} title="Scanner un produit" onClose={() => setScanning(false)} onCode={(c) => {
+        const p = findByCode(getState().products, c)
+        if (p) { nav(`/produits/${p.id}`); return }
+        if (can('catalog.edit')) { setNewCode(c); setEditing('new'); toast('Code inconnu : nouvelle fiche produit.', 'info') }
+        else toast("Ce code n'est associé à aucun produit.", 'danger')
+      }} />
+      {resetting && <ResetStockModal target={resetting === 'all' ? { all: true } : { productIds: [...sel] }} onClose={() => setResetting(false)} onDone={() => { setResetting(false); setSel(new Set()) }} />}
       {catalog && <CatalogSettings onClose={() => setCatalog(false)} />}
       {importing && <TableImport kind="products" onClose={() => setImporting(false)} />}
-      {editing && <ProductForm product={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} onSaved={(id) => nav(`/produits/${id}`)} />}
+      {editing && <ProductForm product={editing === 'new' ? undefined : editing} initialBarcode={editing === 'new' ? newCode : undefined} onClose={() => setEditing(null)} onSaved={(id, again) => { if (!again) nav(`/produits/${id}`) }} />}
     </div>
   )
 }

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { Archive, ArrowLeftRight, Boxes, CalendarClock, Download, History, MapPin, Pencil, Warehouse, Store } from 'lucide-react'
+import { Archive, ArrowLeftRight, Boxes, Eraser, ScanLine, CalendarClock, Download, History, MapPin, Pencil, Warehouse, Store } from 'lucide-react'
 import { Badge, Button, Card, Confirm, Empty, PageHeader, Select, Table, Tabs, cx } from '../components/ui'
 import { act, useStore } from '../data/store'
 import { MOVEMENT_LABEL, archiveExpiredLots } from '../data/services'
@@ -9,6 +9,8 @@ import { daysUntil, describeQty, isExpired } from '../domain/rules'
 import { compactMoney, dateFr, dateTimeFr, money, relativeDays } from '../domain/format'
 import { downloadCsv } from '../utils/export'
 import { LotInfoModal, StockActionModal } from './ProductDetail'
+import { ResetStockModal, SelectionBar } from './ResetStock'
+import { ExpiryScan } from './ExpiryScan'
 
 type View = 'emplacements' | 'peremption' | 'mouvements'
 
@@ -22,6 +24,12 @@ export function Stock() {
   const [archive, setArchive] = useState(false)
   const [transfer, setTransfer] = useState<{ lotId: string; locationId: string } | null>(null)
   const [lotEdit, setLotEdit] = useState<string | null>(null)
+  const [expScan, setExpScan] = useState(params.get('scan') === '1')
+  const [sel, setSel] = useState<Set<string>>(new Set())
+  const [resetting, setResetting] = useState<false | 'sel' | 'all'>(false)
+  const canReset = can('stock.adjust')
+  const key = (b: { lotId: string; locationId: string }) => b.lotId + '|' + b.locationId
+  const toggle = (k: string) => { const n = new Set(sel); if (n.has(k)) n.delete(k); else n.add(k); setSel(n) }
 
   const prod = useMemo(() => new Map(s.products.map((p) => [p.id, p])), [s.products])
   const lotMap = useMemo(() => new Map(s.lots.map((l) => [l.id, l])), [s.lots])
@@ -55,8 +63,8 @@ export function Stock() {
   return (
     <div>
       <PageHeader title="Stock & lots" subtitle="Le détail physique : chaque lot (péremption, n° de lot) à chaque emplacement, périmés compris tant qu'ils ne sont pas archivés. La page Produits n'affiche que le total vendable." icon={Boxes}
-        actions={<Button variant="secondary" icon={Download} onClick={() => downloadCsv('stock', ['Produit', 'Lot', 'Péremption', 'Emplacement', 'Quantité (u.)', 'Coût unitaire', 'Valeur'],
-          rows.map(({ b, lot, p }) => [productLabel(p), lot.batchNumber ?? '', lot.expiryDate, s.locations.find((l) => l.id === b.locationId)?.name ?? '', b.quantityBase, lot.purchasePriceBase, b.quantityBase * lot.purchasePriceBase]))}>Exporter</Button>} />
+        actions={<>{can('lot.edit') && <Button icon={ScanLine} onClick={() => setExpScan(true)}>Scanner les péremptions</Button>}{canReset && <Button variant="secondary" icon={Eraser} onClick={() => setResetting('all')}>Tout le stock à zéro</Button>}<Button variant="secondary" icon={Download} onClick={() => downloadCsv('stock', ['Produit', 'Lot', 'Péremption', 'Emplacement', 'Quantité (u.)', 'Coût unitaire', 'Valeur'],
+          rows.map(({ b, lot, p }) => [productLabel(p), lot.batchNumber ?? '', lot.expiryDate, s.locations.find((l) => l.id === b.locationId)?.name ?? '', b.quantityBase, lot.purchasePriceBase, b.quantityBase * lot.purchasePriceBase]))}>Exporter</Button></>} />
 
       <div className="grid sm:grid-cols-3 gap-4 mb-6">
         {perLoc.map((l) => {
@@ -91,10 +99,14 @@ export function Stock() {
           </div>
         </div>
 
-        {view === 'emplacements' && (rows.length === 0 ? <Empty icon={Boxes} title="Aucun stock" /> : (
-          <Table head={['Produit', 'Lot', 'Péremption', 'Emplacement', 'Quantité', 'Valeur', '']}>
+        {view === 'emplacements' && (rows.length === 0 ? <Empty icon={Boxes} title="Aucun stock" /> : (<>
+          {canReset && <SelectionBar count={sel.size} onReset={() => setResetting('sel')} onClear={() => setSel(new Set())} />}
+          <Table head={[...(canReset ? [<input key="all" type="checkbox" className="size-4 accent-primary align-middle" aria-label="Tout sélectionner"
+            checked={rows.every(({ b }) => sel.has(key(b)))}
+            onChange={(e) => setSel(e.target.checked ? new Set([...sel, ...rows.map(({ b }) => key(b))]) : new Set([...sel].filter((k) => !rows.some(({ b }) => key(b) === k))))} />] : []), 'Produit', 'Lot', 'Péremption', 'Emplacement', 'Quantité', 'Valeur', '']}>
             {rows.map(({ b, lot, p }) => (
-              <tr key={b.lotId + b.locationId} className="hover:bg-slate-50">
+              <tr key={b.lotId + b.locationId} className={cx('hover:bg-slate-50', sel.has(key(b)) && 'bg-red-50/40')}>
+                {canReset && <td className="pl-4 pr-0 py-2.5 w-8"><input type="checkbox" className="size-4 accent-primary" aria-label={`Sélectionner ${productLabel(p)} ${dateFr(lot.expiryDate)}`} checked={sel.has(key(b))} onChange={() => toggle(key(b))} /></td>}
                 <td className="px-4 py-2.5"><Link to={`/produits/${p.id}`} className="font-medium text-navy hover:text-primary">{productLabel(p)}</Link></td>
                 <td className="px-4 py-2.5 font-mono text-xs">{lot.batchNumber}</td>
                 <td className="px-4 py-2.5 whitespace-nowrap">{can('lot.edit')
@@ -107,7 +119,7 @@ export function Stock() {
               </tr>
             ))}
           </Table>
-        ))}
+        </>))}
 
         {view === 'peremption' && (expiring.length === 0 ? <Empty icon={CalendarClock} title="Aucune péremption dans les 6 prochains mois" /> : (
           <div className="p-4 grid md:grid-cols-2 xl:grid-cols-3 gap-3">
@@ -148,6 +160,9 @@ export function Stock() {
       <Confirm open={archive} onClose={() => setArchive(false)} danger title="Archiver les lots périmés ?" confirmLabel="Archiver"
         text="Les quantités périmées sortent du stock par un mouvement « Archivage périmé ». L'historique des lots est conservé."
         onConfirm={() => { act((d, c) => archiveExpiredLots(d, c), { success: 'Lots périmés archivés.' }); setArchive(false) }} />
+      {resetting && <ResetStockModal target={resetting === 'all' ? { all: true } : { lines: [...sel].map((k) => { const [lotId, locationId] = k.split('|'); return { lotId, locationId } }) }}
+        onClose={() => setResetting(false)} onDone={() => { setResetting(false); setSel(new Set()) }} />}
+      {expScan && <ExpiryScan onClose={() => setExpScan(false)} />}
       {lotEdit && <LotInfoModal lotId={lotEdit} onClose={() => setLotEdit(null)} />}
       {transfer && <StockActionModal action={{ kind: 'transfer', ...transfer }} onClose={() => setTransfer(null)} />}
     </div>

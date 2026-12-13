@@ -1,3 +1,4 @@
+import { findByCode } from '../domain/gs1'
 // Import de tableaux (Excel, CSV, copier-coller) : produits, ventes, factures fournisseurs, dépenses.
 // 1. on repère la ligne d'en-tête et on associe les colonnes aux champs (modifiable par l'utilisateur) ;
 // 2. chaque ligne est contrôlée et rapprochée du catalogue (aperçu, rien n'est écrit) ;
@@ -208,7 +209,7 @@ export function buildPreview(s: AppState, kind: TableKind, rows: Cell[][], heade
     if (kind === 'products') {
       if (!name) err('Nom du produit manquant.')
       const code = cellText(v.barcode).replace(/\.0$/, '')
-      const existing = (code && s.products.find((p) => p.barcodes.includes(code))) || (name ? findProductByName(s, name) : undefined)
+      const existing = (code && findByCode(s.products, code)) || (name ? findProductByName(s, name) : undefined)
       const ov = opts.overrides[line]
       if (ov === null) row.isNew = true
       else if (ov) row.productId = ov

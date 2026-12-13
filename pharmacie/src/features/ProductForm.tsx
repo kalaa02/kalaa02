@@ -8,7 +8,9 @@ import { addOpeningStock, findDuplicates, saveCatalogLists, saveCategory, savePr
 import { LotInfoModal } from './ProductDetail'
 import { productLabel, useCan } from '../data/selectors'
 import { CATEGORY_COLORS, DEFAULT_FORMS, describeQty, isExpired, sellableQty, suggestUnitName, unitTitle, unitWord } from '../domain/rules'
-import { money } from '../domain/format'
+import { dateFr, money } from '../domain/format'
+import { findByCode, parseGs1, productCode } from '../domain/gs1'
+import { toast } from '../data/store'
 import type { PackagingPreset, Product, ProductUnit, UnitType } from '../domain/types'
 import { CatalogSettings, packDescription } from './CatalogSettings'
 
@@ -46,7 +48,7 @@ const int = (v: string) => Math.max(0, parseInt(v.replace(/\D/g, '')) || 0)
 const num = (v: string) => Number(v.replace(/\s/g, '').replace(',', '.')) || 0
 
 export function ProductForm({ product, onClose, onSaved, initialName, initialBarcode }: {
-  product?: Product; onClose: () => void; onSaved?: (id: string) => void; initialName?: string; initialBarcode?: string
+  product?: Product; onClose: () => void; onSaved?: (id: string, again?: boolean) => void; initialName?: string; initialBarcode?: string
 }) {
   const s = useStore((x) => x)
   const can = useCan()
@@ -58,7 +60,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   const [manage, setManage] = useState(false)
   const fresh = () => ({
     name: initialName ?? '', dosage: '', form: forms[0] ?? 'Comprimé', unitName: suggestUnitName(forms[0] ?? 'Comprimé'), categoryId: cats.find((c) => c.name === 'À classer')?.id ?? cats[0]?.id ?? s.categories[0].id,
-    threshold: 0, controlled: false, barcodes: [initialBarcode ?? ''], aliases: [] as string[],
+    threshold: 0, controlled: false, barcodes: [initialBarcode ? productCode(initialBarcode) : ''], aliases: [] as string[],
   })
   const [f, setF] = useState(() => product
     ? { name: product.name, dosage: product.dosage, form: product.form, unitName: product.unitName ?? '', categoryId: product.categoryId, threshold: product.threshold, controlled: product.controlled, barcodes: product.barcodes.length ? [...product.barcodes] : [''], aliases: [...product.aliases] }
@@ -79,8 +81,11 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   // Stock déjà en rayon (nouveau produit uniquement)
   // à la création : le droit de créer le produit suffit pour saisir son stock de départ et ses péremptions
   const canStock = !product && (can('stock.adjust') || can('catalog.edit'))
-  const emptyRow = { qty: '', expiry: '', cost: '' }
-  const [stock, setStock] = useState({ unit: 'box' as UnitType, locationId: s.settings.defaultSaleLocationId, rows: [emptyRow] })
+  const emptyRow = { qty: '', expiry: '', cost: '', batch: '' }
+  const [stock, setStock] = useState(() => {
+    const g = initialBarcode ? parseGs1(initialBarcode) : null
+    return { unit: 'box' as UnitType, locationId: s.settings.defaultSaleLocationId, rows: [g?.expiry ? { ...emptyRow, expiry: g.expiry, batch: g.batch ?? '' } : emptyRow] }
+  })
   const stockUnit = units.some((u) => u.unitType === stock.unit) ? stock.unit : units[0].unitType
   const stockRows = stock.rows.map((x) => ({ ...x, base: int(x.qty) * factor(stockUnit) }))
   const stockQty = stockRows.reduce((a, x) => a + x.base, 0)
@@ -111,8 +116,31 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   const [more, setMore] = useState(!!product)
   const [ack, setAck] = useState(false)
   const [scan, setScan] = useState(false)
+  const [savedList, setSavedList] = useState<string[]>([])
+  const [boxScan, setBoxScan] = useState(false)
+  const bigUnit = units.reduce((a, u) => (u.factorToBaseUnit > a.factorToBaseUnit ? u : a), units[0]).unitType
+  /** Code scanné sur la fiche : identifie un produit existant, garde le code produit et, pour un DataMatrix, la péremption et le lot. */
+  const onScanned = (raw: string, countBox: boolean): string => {
+    const g = parseGs1(raw)
+    const code = productCode(raw)
+    const known = findByCode(getState().products.filter((x) => x.id !== product?.id), raw)
+    if (!f.barcodes[0]?.trim() || !countBox) up({ barcodes: [code, ...f.barcodes.slice(1)] })
+    if (known) { toast(`Ce code est celui de « ${productLabel(known)} » (déjà enregistré).`, 'danger'); return `Déjà enregistré : ${productLabel(known)}` }
+    if (!g?.expiry || !canStock) return g?.expiry ? `Péremption ${dateFr(g.expiry)}` : countBox ? 'Code sans date de péremption : tapez la date.' : `Code ${code}`
+    setStock((st) => {
+      const unit = st.rows.some((x) => x.qty) ? st.unit : bigUnit
+      const i = st.rows.findIndex((x) => x.expiry === g.expiry && (x.batch || '') === (g.batch || ''))
+      const empty = st.rows.findIndex((x) => !x.qty && !x.expiry)
+      const add = countBox ? 1 : 0
+      const rows = i >= 0 ? st.rows.map((x, k) => (k === i ? { ...x, qty: String(int(x.qty) + add || '') } : x))
+        : empty >= 0 ? st.rows.map((x, k) => (k === empty ? { ...x, expiry: g.expiry!, batch: g.batch ?? '', qty: add ? '1' : x.qty } : x))
+        : [...st.rows, { ...emptyRow, expiry: g.expiry!, batch: g.batch ?? '', qty: add ? '1' : '' }]
+      return { ...st, unit, rows }
+    })
+    return `Péremption ${dateFr(g.expiry)}${g.batch ? ` · lot ${g.batch}` : ''}${countBox ? ' · +1' : ''}`
+  }
   const up = (patch: Partial<typeof f>) => setF((x) => ({ ...x, ...patch }))
-  const dups = useMemo(() => (f.name.length > 2 ? findDuplicates(getState(), `${f.name} ${f.dosage}`, f.barcodes.filter(Boolean), product?.id) : []), [f.name, f.dosage, f.barcodes, product?.id])
+  const dups = useMemo(() => (f.name.length > 2 || f.barcodes.some((b) => b.trim().length >= 6) ? findDuplicates(getState(), `${f.name} ${f.dosage}`, f.barcodes.filter(Boolean), product?.id) : []), [f.name, f.dosage, f.barcodes, product?.id])
 
   const stockError = canStock && stockRows.some((x) => x.qty && !x.expiry) ? 'Indiquez la date de péremption.' : ''
   const invalid = !f.name.trim() || (dups.length > 0 && !product && !ack) || !!stockError || !!fixError || (newCat !== null && !newCat.trim())
@@ -127,14 +155,17 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
       if (canFix) for (const { l, target } of targets)
         setSellableStock(d, c, { productId: saved.id, locationId: l.id, targetBase: target, reason: fixInfo.reason || 'Correction depuis la fiche produit', expiryDate: fixInfo.expiry || undefined })
       if (canStock) for (const x of stockRows) if (x.base > 0)
-        addOpeningStock(d, c, { productId: saved.id, quantityBase: x.base, expiryDate: x.expiry, purchasePriceBase: num(x.cost || stockRows.find((y) => y.cost)?.cost || '') / factor(stockUnit), locationId: stock.locationId })
+        addOpeningStock(d, c, { productId: saved.id, quantityBase: x.base, expiryDate: x.expiry, batchNumber: x.batch || undefined, purchasePriceBase: num(x.cost || stockRows.find((y) => y.cost)?.cost || '') / factor(stockUnit), locationId: stock.locationId })
       for (const { l } of editLots) if (lotDates[l.id] && lotDates[l.id] !== l.expiryDate) updateLotInfo(d, c, l.id, { expiryDate: lotDates[l.id] })
       return saved
     }, { success: product ? (targets.length ? 'Produit et stock mis à jour.' : 'Produit mis à jour.') : stockQty > 0 ? 'Produit créé avec son stock.' : 'Produit créé.' })
     if (!p) return
     if (again) {
       setF(fresh()); setNewCat(null); setNewForm(null); setPrice(''); setStock((x) => ({ ...x, rows: [emptyRow] })); setAck(false)
-      onSaved?.(p.id)
+      setSavedList((l) => [...l, productLabel(p)])
+      onSaved?.(p.id, true)
+      // fiche vierge, prête pour le produit suivant
+      setTimeout(() => { const el = document.getElementById('pf-name') as HTMLInputElement | null; el?.closest('.overflow-y-auto')?.scrollTo({ top: 0, behavior: 'smooth' }); el?.focus() }, 50)
     } else { onClose(); onSaved?.(p.id) }
   }
 
@@ -147,16 +178,16 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   )
 
   return (
-    <Modal open onClose={onClose} title={product ? 'Modifier le produit' : 'Nouveau produit'} subtitle={product ? undefined : 'Seul le nom est obligatoire : le reste peut être complété plus tard.'} size="lg"
+    <Modal open onClose={onClose} title={product ? 'Modifier le produit' : 'Nouveau produit'} subtitle={product ? undefined : savedList.length ? `✓ ${savedList.length} produit${savedList.length > 1 ? 's' : ''} enregistré${savedList.length > 1 ? 's' : ''} (dernier : ${savedList[savedList.length - 1]}). Fiche suivante :` : 'Seul le nom est obligatoire : le reste peut être complété plus tard.'} size="lg"
       footer={<>
-        <Button variant="secondary" onClick={onClose}>Annuler</Button>
+        <Button variant="secondary" onClick={onClose}>{savedList.length ? 'Fermer' : 'Annuler'}</Button>
         {!product && <Button variant="secondary" onClick={() => save(true)} disabled={invalid}>Enregistrer et nouveau</Button>}
         <Button onClick={() => save(false)} disabled={invalid}>Enregistrer</Button>
       </>}>
       <div className="space-y-5">
         {/* 1. Identité */}
         <div className="grid sm:grid-cols-[1fr_140px] gap-3">
-          <Field label="Nom du produit"><Input value={f.name} onChange={(e) => up({ name: e.target.value })} placeholder="Ex. : Paracétamol" autoFocus /></Field>
+          <Field label="Nom du produit"><Input id="pf-name" value={f.name} onChange={(e) => up({ name: e.target.value })} placeholder="Ex. : Paracétamol" autoFocus /></Field>
           <Field label="Dosage"><Input value={f.dosage} onChange={(e) => up({ dosage: e.target.value })} placeholder="500 mg" /></Field>
         </div>
         {dups.length > 0 && (
@@ -234,8 +265,8 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
           {product && detectPack(product.units).pack !== pk.pack && <p className="mt-1 text-xs text-amber-700">Le stock et l'historique de ce produit seront convertis automatiquement dans le nouveau conditionnement.</p>}
         </div>
 
-        {/* 3. Prix */}
-        <div>
+        {/* 3. Prix (à la création avec stock : sur la même ligne que le prix d'achat et la péremption, plus bas) */}
+        {!canStock && <div>
           <p className="mb-1.5 text-sm font-medium text-slate-700">Prix de vente</p>
           <div className="flex gap-2 items-center">
             <Input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="À définir" className="max-w-40 tabular" />
@@ -247,31 +278,46 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
           <p className="mt-1 text-xs text-slate-500">
             {num(price) > 0 ? units.filter((u) => u.unitType !== pu).map((u) => `${unitTitle(nm, u.unitType)} : ${money(Math.round(salePriceBase * u.factorToBaseUnit))}`).join(' · ') : 'Sans prix, le produit ne pourra pas être vendu.'}
           </p>
-        </div>
+        </div>}
 
         {/* 4. Stock en rayon et péremptions */}
         {canStock && (
           <div className="rounded-2xl bg-slate-50 ring-1 ring-slate-200 p-4">
-            <p className="text-sm font-medium text-navy">Stock en rayon et date de péremption <span className="font-normal text-slate-500">(facultatif)</span></p>
-            <p className="text-xs text-slate-500">Pour la marchandise déjà présente. Deux dates de péremption ? Ajoutez une ligne par date.</p>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="text-sm font-medium text-navy">Prix, stock en rayon et péremption</p>
+                <p className="text-xs text-slate-500">Stock facultatif. Deux dates de péremption ? Une ligne par date — ou scannez les boîtes (code carré DataMatrix) : la date et le lot se remplissent seuls.</p>
+              </div>
+              <Button type="button" size="sm" variant="secondary" icon={Camera} onClick={() => setBoxScan(true)}>Scanner les boîtes</Button>
+            </div>
             <div className="mt-3 flex flex-wrap gap-3">
-              <Field label="Quantités en" className="w-36"><Select value={stockUnit} onChange={(e) => setStock({ ...stock, unit: e.target.value as UnitType })}>{units.map((u) => <option key={u.unitType} value={u.unitType}>{unitWord(nm, u.unitType, 2)}</option>)}</Select></Field>
+              <Field label="Unité (quantité et prix)" className="w-44"><Select value={stockUnit} onChange={(e) => setStock({ ...stock, unit: e.target.value as UnitType })}>{units.map((u) => <option key={u.unitType} value={u.unitType}>{unitWord(nm, u.unitType, 2)}</option>)}</Select></Field>
               {s.locations.filter((l) => l.active).length > 1 && (
                 <Field label="Emplacement" className="w-44"><Select value={stock.locationId} onChange={(e) => setStock({ ...stock, locationId: e.target.value })}>{s.locations.filter((l) => l.active).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</Select></Field>
               )}
             </div>
             <div className="mt-3 space-y-2">
               {stock.rows.map((x, i) => (
-                <div key={i} className="grid grid-cols-[5rem_1fr_6.5rem_auto] items-end gap-2">
-                  <Field label={i === 0 ? 'Quantité' : ''}><Input inputMode="numeric" value={x.qty} onChange={(e) => setRow(i, { qty: e.target.value })} aria-label={`Quantité ${i + 1}`} /></Field>
-                  <Field label={i === 0 ? 'Péremption' : ''} error={x.qty && !x.expiry ? 'Obligatoire' : undefined}><Input type="date" value={x.expiry} onChange={(e) => setRow(i, { expiry: e.target.value })} aria-label={`Péremption ${i + 1}`} /></Field>
-                  <Field label={i === 0 ? `Achat / ${unitWord(nm, stockUnit)}` : ''}><Input inputMode="decimal" value={x.cost} onChange={(e) => setRow(i, { cost: e.target.value })} placeholder="FC" aria-label={`Prix d'achat ${i + 1}`} /></Field>
+                <div key={i} className={cx('grid grid-cols-6 sm:grid-cols-[4.5rem_1fr_1fr_10rem_auto] items-end gap-2', i > 0 && 'pt-2 border-t border-slate-200 sm:pt-0 sm:border-0')}>
+                  <Field label={i === 0 ? 'Quantité' : ''} className="col-span-2 sm:col-span-1"><Input inputMode="numeric" value={x.qty} onChange={(e) => setRow(i, { qty: e.target.value })} placeholder="0" aria-label={`Quantité ${i + 1}`} /></Field>
+                  <Field label={i === 0 ? `Prix d'achat / ${unitWord(nm, stockUnit)}` : ''} className="col-span-2 sm:col-span-1"><Input inputMode="decimal" value={x.cost} onChange={(e) => setRow(i, { cost: e.target.value })} placeholder={i > 0 && stockRows[0].cost ? stockRows[0].cost : 'FC'} aria-label={`Prix d'achat ${i + 1}`} /></Field>
+                  <Field label={i === 0 ? `Prix de vente / ${unitWord(nm, stockUnit)}` : ''} className="col-span-2 sm:col-span-1">
+                    {i === 0 ? <Input inputMode="decimal" value={pu === stockUnit ? price : num(price) ? String(Math.round(salePriceBase * factor(stockUnit))) : ''} placeholder="À définir" aria-label="Prix de vente"
+                      onChange={(e) => { setPriceUnit(stockUnit); setPrice(e.target.value) }} className={cx(num(price) > 0 && num(x.cost) >= Math.round(salePriceBase * factor(stockUnit)) && 'ring-red-300')} />
+                      : <span className="flex h-10 items-center px-3 text-sm text-slate-400 tabular">{num(price) ? `= ${money(Math.round(salePriceBase * factor(stockUnit)))}` : '—'}</span>}
+                  </Field>
+                  <Field label={i === 0 ? 'Péremption' : ''} error={x.qty && !x.expiry ? 'Obligatoire' : undefined} className="col-span-5 sm:col-span-1"><Input type="date" value={x.expiry} onChange={(e) => setRow(i, { expiry: e.target.value })} aria-label={`Péremption ${i + 1}`} /></Field>
                   {stock.rows.length > 1 ? <Button type="button" variant="ghost" aria-label="Retirer cette date" onClick={() => setStock({ ...stock, rows: stock.rows.filter((_, k) => k !== i) })}><Trash2 className="size-4" /></Button> : <span className="w-10" />}
+                  {x.batch && <p className="col-span-6 sm:col-span-5 -mt-1 text-xs text-slate-500">Lot {x.batch}</p>}
                 </div>
               ))}
             </div>
             <Button type="button" size="sm" variant="secondary" icon={Plus} className="mt-2" onClick={() => setStock({ ...stock, rows: [...stock.rows, emptyRow] })}>Autre date de péremption</Button>
-            {stockQty > 0 && <p className="mt-2 text-xs text-slate-500">Total : {stockQty} {unitWord(nm, 'unit', 2)}{stock.rows.length > 1 ? ` en ${stockRows.filter((x) => x.base > 0).length} lots` : ''}.</p>}
+            <p className="mt-2 text-xs text-slate-500">
+              {num(price) > 0 ? units.filter((u) => u.unitType !== stockUnit).map((u) => `Vente ${unitWord(nm, u.unitType)} : ${money(Math.round(salePriceBase * u.factorToBaseUnit))}`).join(' · ') : 'Sans prix de vente, le produit ne pourra pas être vendu.'}
+              {num(price) > 0 && num(stockRows[0].cost) > 0 && <> · marge {money(Math.round(salePriceBase * factor(stockUnit) - num(stockRows[0].cost)))} / {unitWord(nm, stockUnit)} ({Math.round((salePriceBase * factor(stockUnit) / num(stockRows[0].cost) - 1) * 100)} %)</>}
+            </p>
+            {stockQty > 0 && <p className="mt-1 text-xs text-slate-500">Total : {stockQty} {unitWord(nm, 'unit', 2)}{stock.rows.length > 1 ? ` en ${stockRows.filter((x) => x.base > 0).length} lots` : ''}.</p>}
           </div>
         )}
 
@@ -367,7 +413,8 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
       </div>
       {splitLotId && <LotInfoModal lotId={splitLotId} initialMode="split" onClose={() => setSplitLotId(null)} />}
       {manage && <CatalogSettings onClose={() => setManage(false)} initialTab="packs" />}
-      <CameraScanner open={scan} onClose={() => setScan(false)} onCode={(c) => up({ barcodes: [c, ...f.barcodes.slice(1)] })} />
+      <CameraScanner open={scan} onClose={() => setScan(false)} onCode={(c) => { onScanned(c, false) }} />
+      <CameraScanner open={boxScan} continuous title="Scanner les boîtes en rayon" onClose={() => setBoxScan(false)} onCode={(c) => onScanned(c, true)} />
     </Modal>
   )
 }
