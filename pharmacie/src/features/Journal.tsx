@@ -52,7 +52,7 @@ export function Journal() {
     setError(''); setDone(null)
     setBusy({ msg: 'Ouverture de la photo…', ratio: 0 })
     try {
-      const pages = await readInvoiceFiles([...list], (msg, ratio) => setBusy({ msg: msg.replace('lecture du texte', 'lecture de l’écriture'), ratio }), (t) => parseJournal(t).lines.length)
+      const pages = await readInvoiceFiles([...list], (msg, ratio) => setBusy({ msg: msg.replace('lecture du texte', 'lecture de l’écriture'), ratio }), (t) => parseJournal(t).lines.length, { table: false, passes: [{ img: 'gray', psm: '6' }, { img: 'bin', psm: '6' }] })
       if (pages[0]) setThumb(pages[0].thumb)
       const text = pages.map((p) => p.text).join('\n')
       const before = rows.length

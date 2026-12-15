@@ -5,7 +5,7 @@ import { AlertTriangle, Camera, Check, ChevronDown, FileUp, FolderOpen, Loader2,
 import { Badge, Button, Empty, Field, Modal, Progress, Textarea, cx } from '../components/ui'
 import { act, getState, toast, useStore } from '../data/store'
 import { importInvoices, parseImportFile, planImport, type ImportFile } from '../data/importInvoices'
-import { textToInvoices, type ParsedLine } from '../domain/invoiceText'
+import { pageComplete, textToInvoices, type ParsedLine } from '../domain/invoiceText'
 import { readInvoiceFiles, type PageText } from '../utils/ocr'
 import { dateFr, money } from '../domain/format'
 import { DomainError } from '../domain/rules'
@@ -31,8 +31,8 @@ export function ReaderModal({ onClose, onUse }: { onClose: () => void; onUse?: (
   const [open, setOpen] = useState<number | null>(0)
 
   const invoices = useMemo(() => {
-    const texts = pages.length ? pages.map((p) => p.text) : paste.trim() ? [paste] : []
-    return textToInvoices(texts, suppliers.map((x) => x.name))
+    const input = pages.length ? pages : paste.trim() ? [paste] : []
+    return textToInvoices(input, suppliers.map((x) => x.name))
   }, [pages, paste, suppliers])
 
   const read = async (list: FileList | null) => {
@@ -40,7 +40,7 @@ export function ReaderModal({ onClose, onUse }: { onClose: () => void; onUse?: (
     setError('')
     setBusy({ msg: 'Ouverture des fichiers…', ratio: 0 })
     try {
-      const res = await readInvoiceFiles([...list], (msg, ratio) => setBusy({ msg, ratio }))
+      const res = await readInvoiceFiles([...list], (msg, ratio) => setBusy({ msg, ratio }), undefined, { done: pageComplete })
       setPages((p) => [...p, ...res.map((r, i) => ({ ...r, page: p.length + i + 1 }))])
       setOpen(0)
     } catch (e) {
