@@ -38,6 +38,15 @@ export const cleanSeparators = (line: string) => line.replace(/[|_[\]{}¦]/g, ' 
 
 const close = (a: number, b: number) => Math.abs(a - b) <= Math.max(1, Math.abs(b) * 0.002)
 
+/** Deux montants qui ne diffèrent que d'un chiffre (même nombre de chiffres). */
+export function oneDigitOff(a: number, b: number): boolean {
+  const x = String(Math.round(a * 100)), y = String(Math.round(b * 100))
+  if (x.length !== y.length || x.length < 4) return false
+  let d = 0
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) d++
+  return d === 1
+}
+
 function cleanName(s: string) {
   return s
     .replace(/\b(CDF|FC|Pc|PCS?)\b/gi, ' ')
@@ -66,6 +75,18 @@ export function parseLine(line: string): { qty: number; unitPrice: number; total
       let name = cleanName(between).length >= 3 && cleanName(before).replace(/^\d+$/, '').length < 2 ? between : before
       name = cleanName(name).replace(/^\d{1,2}\s+(?=[A-Za-z])/, '').replace(/(\s+\d{1,3})+$/, '') // n° de ligne Sifa, chiffres parasites
       return { qty: q.value, unitPrice: pu.value, total: pt.value, name }
+    }
+  }
+  // Un seul chiffre mal lu (8 lu 5, 0 lu 6…) : qté × prix et total ne diffèrent que d'un chiffre → on garde le calcul.
+  for (let k = toks.length - 1; k >= 2; k--) {
+    const pt = toks[k], pu = toks[k - 1]
+    for (let i = k - 2; i >= 0; i--) {
+      const q = toks[i]
+      if (!Number.isInteger(q.value) || q.value <= 0 || q.value > 1000 || q.decimals || !(pu.value > 0)) continue
+      const name = cleanName(line.slice(0, q.start)).replace(/^\d{1,2}\s+(?=[A-Za-z])/, '').replace(/(\s+\d{1,3})+$/, '')
+      if (oneDigitOff(q.value * pu.value, pt.value)) return { qty: q.value, unitPrice: pu.value, total: Math.round(q.value * pu.value * 100) / 100, name, derived: true }
+      const pu2 = pt.value / q.value
+      if (Math.abs(pu2 * 100 - Math.round(pu2 * 100)) < 1e-6 && oneDigitOff(pu2, pu.value)) return { qty: q.value, unitPrice: pu2, total: pt.value, name, derived: true }
     }
   }
   // Quantité illisible : on la déduit de total ÷ prix si le résultat est entier.
@@ -148,28 +169,107 @@ export function parsePage(text: string): ParsedLine[] {
   return out
 }
 
+/**
+ * Fusionne plusieurs lectures OCR d'une même page par vote.
+ * Deux lignes de lectures différentes qui ont le même total (aux zéros près : « 3860 » / « 3860000 ») désignent
+ * la même ligne du tableau ; on garde la variante la plus souvent lue et la plus plausible. Une ligne n'est
+ * comptée deux fois que si une même lecture l'a vue deux fois. Le nom retenu est le plus lisible.
+ */
+export function mergeReadings(texts: string[], extra: ParsedLine[] = []): ParsedLine[] {
+  const readings = [...texts.map(parsePage), extra].filter((r) => r.length)
+  const sig = (v: number) => String(Math.round(v * 100)).replace(/0+$/, '')
+  const all = readings.flat()
+  const logs = all.map((l) => Math.log10(Math.max(1, l.total ?? l.qty * l.unitPrice))).sort((a, b) => a - b)
+  const medLog = logs[Math.floor(logs.length / 2)] ?? 3
+  interface Group { key: string; mult: number; variants: Map<string, { line: ParsedLine; votes: number; mult: number; names: string[]; first: number }>; first: number }
+  const groups = new Map<string, Group>()
+  let order = 0
+  readings.forEach((lines) => {
+    const inThis = new Map<string, number>(), vIn = new Map<string, number>()
+    const votedHere = new Set<string>()
+    for (const l of lines) {
+      const g0 = sig(l.total ?? l.qty * l.unitPrice)
+      const g = groups.get(g0) ?? { key: g0, mult: 0, variants: new Map(), first: order++ }
+      groups.set(g0, g)
+      const n = (inThis.get(g0) ?? 0) + 1
+      inThis.set(g0, n)
+      g.mult = Math.max(g.mult, n)
+      const vk = `${l.qty}|${l.unitPrice}|${l.total}`
+      const v = g.variants.get(vk) ?? { line: { ...l }, votes: 0, mult: 0, names: [], first: order++ }
+      g.variants.set(vk, v)
+      if (!votedHere.has(vk)) { v.votes++; votedHere.add(vk) }
+      const vn = (vIn.get(vk) ?? 0) + 1
+      vIn.set(vk, vn)
+      v.mult = Math.max(v.mult, vn)
+      v.names.push(l.name)
+      v.line.confidence = Math.max(v.line.confidence, l.confidence)
+    }
+  })
+  const letters = (s: string) => s.replace(/[^A-Z]/g, '').length
+  const plausible = (l: ParsedLine) => (l.qty > 500 ? -1 : 0) + (Math.abs(Math.log10(Math.max(1, l.total ?? 0)) - medLog) > 2.4 ? -1.5 : 0) + (l.confidence >= 0.85 ? 0.3 : 0)
+  const out: ParsedLine[] = []
+  for (const g of [...groups.values()].sort((a, b) => a.first - b.first)) {
+    const ranked = [...g.variants.values()].sort((a, b) => (b.votes + plausible(b.line)) - (a.votes + plausible(a.line)) || a.first - b.first)
+    const names = [...g.variants.values()].flatMap((v) => v.names).filter(Boolean)
+    const freq = new Map<string, number>()
+    for (const n of names) freq.set(n, (freq.get(n) ?? 0) + 1)
+    const best = [...freq.entries()].sort((a, b) => b[1] - a[1] || letters(b[0]) - letters(a[0]))[0]?.[0] ?? ''
+    const picked = ranked.flatMap((v) => Array<typeof v>(v.mult).fill(v)).slice(0, g.mult)
+    for (const v of picked) {
+      const own = [...v.names].filter(Boolean).sort((a, b) => letters(b) - letters(a))[0]
+      const name = g.mult > 1 ? own ?? best : best
+      const conf = Math.min(0.95, v.line.confidence + (v.votes > 1 ? 0.05 : 0) - (name ? 0 : 0.2))
+      out.push({ ...v.line, name: name || 'ARTICLE ILLISIBLE', confidence: conf })
+    }
+  }
+  return out
+}
+
+export type PageInput = string | { text: string; passes?: string[]; lines?: ParsedLine[] }
+const allTexts = (p: PageInput) => (typeof p === 'string' ? [p] : p.passes?.length ? p.passes : [p.text])
+const firstOf = <T>(texts: string[], f: (t: string) => T | undefined) => { for (const t of texts) { const v = f(t); if (v !== undefined) return v } return undefined }
+
 /** Regroupe les pages d'un PDF en factures : une page sans en-tête continue la facture précédente. */
-export function textToInvoices(pages: string[], knownSuppliers: string[] = []): (Omit<ImportInvoice, 'lines'> & { pages: number[]; lines: ParsedLine[] })[] {
+export function textToInvoices(pages: PageInput[], knownSuppliers: string[] = []): (Omit<ImportInvoice, 'lines'> & { pages: number[]; lines: ParsedLine[] })[] {
   const res: (Omit<ImportInvoice, 'lines'> & { pages: number[]; lines: ParsedLine[] })[] = []
-  pages.forEach((text, idx) => {
-    const number = detectNumber(text)
-    const supplier = detectSupplier(text, knownSuppliers)
-    const lines = parsePage(text)
+  pages.forEach((page, idx) => {
+    const texts = allTexts(page)
+    const all = texts.join('\n')
+    const number = firstOf(texts, detectNumber)
+    const supplier = detectSupplier(all, knownSuppliers)
+    const extra = typeof page === 'string' ? [] : page.lines ?? []
+    const lines = texts.length > 1 || extra.length ? mergeReadings(texts, extra) : parsePage(texts[0])
     const prev = res[res.length - 1]
-    const date = detectDate(text)
+    const date = firstOf(texts, detectDate)
+    const total = bestTotal(texts, lines)
     // Une page de suite n'a ni numéro, ni fournisseur, ni date (ou répète ceux de la facture en cours).
     const continuation = prev && (number ? number === prev.number : !date && (!supplier || supplier === prev.supplier))
     if (continuation) {
       for (const l of lines) if (!prev.lines.some((x) => x.name === l.name && x.qty === l.qty && x.unitPrice === l.unitPrice)) prev.lines.push(l)
       prev.pages.push(idx + 1)
-      prev.declaredTotal ??= detectTotal(text)
+      prev.declaredTotal ??= total
       return
     }
     if (!lines.length && !number) return
     res.push({
       supplier: supplier ?? 'Fournisseur à préciser', number: number ?? '', date: date ?? '', lines, pages: [idx + 1],
-      declaredTotal: detectTotal(text), discountPct: /remise\s*5\s*%/i.test(text) ? 5 : undefined,
+      declaredTotal: total, discountPct: /remise\s*5\s*%/i.test(all) ? 5 : undefined,
     })
   })
   return res
+}
+
+/** Total de la facture : parmi les lectures, celui qui correspond à la somme des lignes, sinon le premier lu. */
+function bestTotal(texts: string[], lines: ParsedLine[]): number | undefined {
+  const sum = lines.reduce((a, l) => a + l.qty * l.unitPrice, 0)
+  const found = texts.map(detectTotal).filter((x): x is number => x !== undefined)
+  return found.find((t) => Math.abs(t - sum) <= 1) ?? found[0]
+}
+
+/** Vrai quand les lectures d'une page suffisent : la somme des lignes retrouve le total imprimé (évite des lectures inutiles). */
+export function pageComplete(texts: string[], table: ParsedLine[] = []): boolean {
+  const lines = mergeReadings(texts, table)
+  if (!lines.length) return false
+  const sum = lines.reduce((a, l) => a + l.qty * l.unitPrice, 0)
+  return texts.map(detectTotal).some((t) => t !== undefined && t > 0 && Math.abs(t - sum) <= Math.max(1, t * 0.0005))
 }
