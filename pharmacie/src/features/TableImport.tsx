@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { CheckCircle2, ClipboardPaste, Download, Info, FileSpreadsheet, TriangleAlert, Upload, XCircle } from 'lucide-react'
-import { Badge, Button, Field, Modal, Select, Tabs, Textarea, cx } from '../components/ui'
+import { Badge, Button, Field, Input, Modal, Select, Tabs, Textarea, cx } from '../components/ui'
 import { act, toast, useStore } from '../data/store'
 import { useCan } from '../data/selectors'
-import { FORMAT_RULES, KINDS, TEMPLATES, applyImport, autoMap, buildPreview, cellText, findHeaderRow, guessKind, invoiceChecks, type Cell, type ImportResult, type Mapping, type PreviewRow, type TableKind } from '../data/tableImport'
+import { FORMAT_RULES, KINDS, TEMPLATES, applyImport, autoMap, buildPreview, cellText, findHeaderRow, guessKind, invoiceChecks, readInvoiceHeader, type Cell, type InvoiceHeader, type ImportResult, type Mapping, type PreviewRow, type TableKind } from '../data/tableImport'
 import { downloadTemplate, parseDelimited, readTableFile, type Sheet } from '../utils/sheet'
 import { money } from '../domain/format'
 import { UNIT_LABEL } from '../domain/rules'
@@ -32,6 +33,8 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
   const [result, setResult] = useState<ImportResult | null>(null)
   const [filter, setFilter] = useState<'all' | 'problems'>('all')
   const [allSheets, setAllSheets] = useState(false)
+  const nav = useNavigate()
+  const [head, setHead] = useState<InvoiceHeader | null>(null)
   const [showRules, setShowRules] = useState(false)
 
   const rows: Cell[][] = useMemo(() => sheets?.[sheetIdx]?.rows ?? [], [sheets, sheetIdx])
@@ -44,7 +47,9 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
     for (let i = 0; i < list.length; i++) {
       const h = findHeaderRow(list[i].rows, k)
       const g = guessKind(list[i].rows[h] ?? [], k)
-      if (g === k) { idx = i; kk = k; break }
+      if (g === k && !(k === 'products' && /factur|invoice|\bbl\b/i.test(name) && allowed.includes('invoices') && guessKind(list[i].rows[findHeaderRow(list[i].rows, 'invoices')] ?? [], 'invoices') === 'invoices')) { idx = i; kk = k; break }
+      // fichier nommé « Facture… » : lu comme une facture fournisseur
+      if (/factur|invoice|\bbl\b/i.test(name) && allowed.includes('invoices') && guessKind(list[i].rows[findHeaderRow(list[i].rows, 'invoices')] ?? [], 'invoices') === 'invoices') { idx = i; kk = 'invoices'; break }
       if (i === 0 && g && allowed.includes(g)) kk = g
     }
     setSheets(list); setFileName(name); setSheetIdx(idx); setKind(kk)
@@ -70,18 +75,21 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
   // Feuilles qui ressemblent au même type de tableau (pour « Toutes les feuilles »)
   const sameSheets = useMemo(() => (sheets ?? []).map((sh, i) => ({ sh, i, h: findHeaderRow(sh.rows, kind) })).filter(({ sh, h }) => guessKind(sh.rows[h] ?? [], kind) === kind), [sheets, kind])
   const multi = allSheets && sameSheets.length > 1
+  // En-tête de facture lu dans le fichier (au-dessus et en dessous du tableau), modifiable
+  useEffect(() => { setHead(kind === 'invoices' && sheets ? readInvoiceHeader(s, rows, headerRow, fileName) : null) }, [kind, rows, headerRow, fileName]) // eslint-disable-line react-hooks/exhaustive-deps
+  const needHead = kind === 'invoices' && (map.supplier === undefined || map.number === undefined || map.date === undefined)
   const preview = useMemo((): PreviewRow[] => {
     if (!sheets || missing.length) return []
-    if (!multi) return buildPreview(s, kind, rows, headerRow, map, { locationId, overrides, excluded })
+    if (!multi) return buildPreview(s, kind, rows, headerRow, map, { locationId, overrides, excluded, header: head ?? undefined })
     // chaque feuille garde ses propres colonnes ; numéros de ligne décalés pour rester uniques (feuille n → n × 100 000)
     return sameSheets.flatMap(({ sh, i, h }) => {
       const off = i * 100000
       const ov = Object.fromEntries(Object.entries(overrides).filter(([k]) => Math.floor(Number(k) / 100000) === i).map(([k, v]) => [Number(k) - off, v]))
       const ex = new Set([...excluded].filter((l) => Math.floor(l / 100000) === i).map((l) => l - off))
-      return buildPreview(s, kind, sh.rows, h, i === sheetIdx ? map : autoMap(sh.rows[h] ?? [], kind), { locationId, overrides: ov, excluded: ex })
+      return buildPreview(s, kind, sh.rows, h, i === sheetIdx ? map : autoMap(sh.rows[h] ?? [], kind), { locationId, overrides: ov, excluded: ex, header: kind !== 'invoices' ? undefined : i === sheetIdx ? head ?? undefined : readInvoiceHeader(s, sh.rows, h, `${fileName} ${sh.name}`) })
         .map((r) => ({ ...r, line: r.line + off, sheet: sh.name }))
     })
-  }, [s, kind, rows, headerRow, map, locationId, overrides, excluded, sheets, missing.length, multi, sameSheets, sheetIdx])
+  }, [s, kind, rows, headerRow, map, locationId, overrides, excluded, sheets, missing.length, multi, sameSheets, sheetIdx, head, fileName])
   const checks = useMemo(() => (kind === 'invoices' ? invoiceChecks(preview) : []), [kind, preview])
   const counts = { ok: preview.filter((r) => r.status === 'ok').length, warn: preview.filter((r) => r.status === 'warn').length, error: preview.filter((r) => r.status === 'error').length }
   const selected = preview.filter((r) => r.include && r.status !== 'error')
@@ -89,8 +97,11 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
   const shown = (filter === 'problems' ? preview.filter((r) => r.status !== 'ok') : preview).slice(0, 300)
 
   const doImport = () => {
-    const r = act((d, c) => applyImport(d, c, kind, preview, { locationId, autoValidate }), { success: 'Import terminé.' })
-    if (r) setResult(r)
+    const r = act((d, c) => applyImport(d, c, kind, preview, { locationId, autoValidate }), { success: kind === 'invoices' && !autoValidate ? 'Facture enregistrée en brouillon : vérifiez-la, corrigez si besoin, puis validez.' : 'Import terminé.' })
+    if (!r) return
+    // Une seule facture en brouillon : on l'ouvre directement pour la vérifier avant validation
+    if (kind === 'invoices' && !autoValidate && r.invoiceIds?.length === 1) { onClose(); nav(`/achats/${r.invoiceIds[0]}`); return }
+    setResult(r)
   }
 
   const productCol = kind === 'sales' || kind === 'invoices' || kind === 'products'
@@ -103,7 +114,8 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
         <span className="grid size-14 place-items-center rounded-full bg-emerald-50 text-success"><CheckCircle2 className="size-7" /></span>
         <p className="font-medium text-navy">{result.lines} ligne(s) importée(s)</p>
         <ul className="text-sm text-slate-600 space-y-1">{result.detail.map((d, i) => <li key={i}>{d}</li>)}</ul>
-        {kind === 'invoices' && <p className="text-xs text-slate-500">Les brouillons sont dans Achats : complétez les dates de péremption et les prix de vente, puis validez pour entrer le stock.</p>}
+        {kind === 'invoices' && <p className="text-xs text-slate-500">Les brouillons sont dans Achats : vérifiez chaque facture, complétez les dates de péremption et les prix de vente, puis validez pour entrer le stock.</p>}
+        {kind === 'invoices' && !!result.invoiceIds?.length && <div className="flex flex-wrap justify-center gap-2">{result.invoiceIds.map((id) => { const inv = s.invoices.find((x) => x.id === id); return <Button key={id} size="sm" variant="secondary" onClick={() => { onClose(); nav(`/achats/${id}`) }}>Vérifier la facture {inv?.invoiceNumber}</Button> })}</div>}
         {kind === 'products' && <p className="text-xs text-slate-500">Les produits sans prix affichent « Prix à définir » et ne peuvent pas être vendus.</p>}
       </div>
     </Modal>
@@ -172,10 +184,24 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
           {missing.length > 0 && <p className="mt-2 text-sm text-danger">Choisissez la colonne : {missing.map((f) => f.label).join(', ')}.</p>}
         </div>
 
+        {kind === 'invoices' && head && (needHead || head.total || head.discountPct || head.vat) && (
+          <div className="rounded-xl bg-violet-50/50 p-3 ring-1 ring-violet-200">
+            <p className="text-sm font-medium text-navy">En-tête de la facture <span className="font-normal text-slate-500">— lu dans le fichier, à vérifier (utilisé quand l'information n'est pas dans une colonne)</span></p>
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+              <Field label="Fournisseur"><Input value={head.supplier} list="ti-suppliers" onChange={(e) => setHead({ ...head, supplier: e.target.value })} className={cx('h-9 text-sm', !head.supplier && 'ring-red-300')} /></Field>
+              <datalist id="ti-suppliers">{s.suppliers.map((x) => <option key={x.id} value={x.name} />)}</datalist>
+              <Field label="N° facture"><Input value={head.number} onChange={(e) => setHead({ ...head, number: e.target.value })} className="h-9 text-sm" /></Field>
+              <Field label="Date"><Input type="date" value={head.date} onChange={(e) => setHead({ ...head, date: e.target.value })} className="h-9 text-sm" /></Field>
+              <Field label="Total écrit (FC)"><Input inputMode="decimal" value={head.total} onChange={(e) => setHead({ ...head, total: e.target.value })} className="h-9 text-sm" /></Field>
+              <Field label="Remise %"><Input inputMode="decimal" value={head.discountPct} onChange={(e) => setHead({ ...head, discountPct: e.target.value })} className="h-9 text-sm" /></Field>
+              <Field label="TVA %"><Input inputMode="decimal" value={head.vat} onChange={(e) => setHead({ ...head, vat: e.target.value })} className="h-9 text-sm" /></Field>
+            </div>
+          </div>
+        )}
         {kind === 'invoices' && (
           <label className="flex items-start gap-2 rounded-xl ring-1 ring-slate-200 p-3 text-sm">
             <input type="checkbox" checked={autoValidate} onChange={(e) => setAutoValidate(e.target.checked)} className="mt-0.5 accent-primary" />
-            <span><b>Valider directement les factures complètes</b> (toutes les lignes ont une date de péremption) : le stock est mis à jour tout de suite. Sinon, les factures restent en brouillon à vérifier.</span>
+            <span><b>Valider directement les factures complètes</b> (déconseillé). Par défaut, la facture est enregistrée <b>en brouillon</b> et s'ouvre pour être vérifiée et corrigée ; les dates de péremption peuvent être ajoutées ensuite. Le stock n'entre qu'à la validation.</span>
           </label>
         )}
 
