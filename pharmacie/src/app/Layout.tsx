@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
-  Bell, BarChart3, Boxes, ClipboardCheck, Clock, FileText, LayoutDashboard, LogOut, Menu, Package, Search,
-  Settings, ShoppingCart, Truck, Wallet, Wifi, WifiOff, NotebookPen, CheckCircle2, AlertTriangle, Info, RefreshCcw, Receipt,
+  Bell, BarChart3, LayoutDashboard, LogOut, Menu, Package, Search,
+  Settings, ShoppingCart, Truck, Wifi, WifiOff, CheckCircle2, AlertTriangle, Info, RefreshCcw, Receipt,
 } from 'lucide-react'
 import { Avatar, Badge, cx } from '../components/ui'
 import { isForcedOffline, logout, setForcedOffline, useOnline, useStore, useToasts } from '../data/store'
@@ -10,21 +10,27 @@ import { useCan, useMe } from '../data/selectors'
 import { GlobalSearch } from './GlobalSearch'
 import { activeGrants } from '../data/services'
 
-const NAV = [
-  { to: '/', label: 'Tableau de bord', icon: LayoutDashboard, end: true },
-  { to: '/vente', label: 'Vendre', icon: ShoppingCart, accent: true },
-  { to: '/ventes', label: 'Historique ventes', icon: Receipt },
-  { to: '/cahier', label: 'Cahier de caisse', icon: NotebookPen },
-  { to: '/produits', label: 'Produits', icon: Package },
-  { to: '/stock', label: 'Stock & lots', icon: Boxes },
-  { to: '/achats', label: 'Achats & fournisseurs', icon: Truck },
-  { to: '/caisse', label: 'Dépenses & caisse', icon: Wallet },
-  { to: '/inventaires', label: 'Inventaires', icon: ClipboardCheck },
-  { to: '/reappro', label: 'Réapprovisionnement', icon: FileText },
-  { to: '/rapports', label: 'Rapports', icon: BarChart3, cap: 'reports.view' as const },
-  { to: '/presence', label: 'Présence', icon: Clock },
-  { to: '/admin', label: 'Administration', icon: Settings, cap: 'users.manage' as const },
+type Cap = 'reports.view' | 'users.manage'
+interface Sub { to: string; label: string; cap?: Cap }
+interface Group { label: string; short: string; icon: typeof Package; subs: Sub[]; end?: boolean; accent?: boolean }
+
+/** Menu regroupé : une entrée par grand domaine, les pages voisines deviennent des onglets en haut de page. */
+const NAV: Group[] = [
+  { label: 'Tableau de bord', short: 'Accueil', icon: LayoutDashboard, end: true, subs: [{ to: '/', label: 'Tableau de bord' }] },
+  { label: 'Vendre', short: 'Vendre', icon: ShoppingCart, accent: true, subs: [{ to: '/vente', label: 'Vendre' }] },
+  { label: 'Ventes & caisse', short: 'Ventes', icon: Receipt, subs: [
+    { to: '/ventes', label: 'Historique des ventes' }, { to: '/cahier', label: 'Cahier de caisse' }, { to: '/caisse', label: 'Dépenses & caisse' }] },
+  { label: 'Produits & stock', short: 'Produits', icon: Package, subs: [
+    { to: '/produits', label: 'Produits' }, { to: '/stock', label: 'Stock & lots' }, { to: '/inventaires', label: 'Inventaires' }] },
+  { label: 'Achats & fournisseurs', short: 'Achats', icon: Truck, subs: [
+    { to: '/achats', label: 'Factures & fournisseurs' }, { to: '/reappro', label: 'Réapprovisionnement' }] },
+  { label: 'Rapports', short: 'Rapports', icon: BarChart3, subs: [{ to: '/rapports', label: 'Rapports', cap: 'reports.view' }] },
+  { label: 'Équipe & réglages', short: 'Équipe', icon: Settings, subs: [
+    { to: '/presence', label: 'Présence' }, { to: '/admin', label: 'Administration', cap: 'users.manage' }] },
 ]
+
+const inSub = (path: string, to: string) => (to === '/' ? path === '/' : path === to || path.startsWith(to + '/'))
+
 
 export function Layout() {
   const me = useMe()!
@@ -48,7 +54,12 @@ export function Layout() {
     return () => window.removeEventListener('keydown', onKey)
   }, [nav])
 
-  const items = NAV.filter((n) => !n.cap || can(n.cap))
+  // groupes visibles (sous-pages autorisées) ; un groupe réduit à une page prend le nom de cette page
+  const items = NAV.map((g) => ({ ...g, subs: g.subs.filter((x) => !x.cap || can(x.cap)) })).filter((g) => g.subs.length)
+    .map((g) => ({ ...g, to: g.subs[0].to, label: g.subs.length === 1 && g.subs[0].to !== '/' ? g.subs[0].label : g.label }))
+  const current = items.find((g) => g.subs.some((x) => inSub(loc.pathname, x.to)))
+  const showTabs = current && current.subs.length > 1 && current.subs.some((x) => x.to === loc.pathname)
+  const isOn = (g: (typeof items)[number]) => g === current
 
   const sidebar = (
     <div className="flex h-full flex-col bg-hero text-white">
@@ -65,15 +76,15 @@ export function Layout() {
       <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-0.5 scrollbar-thin">
         {items.map((n) => (
           <NavLink key={n.to} to={n.to} end={n.end}
-            className={({ isActive }) => cx(
+            className={() => cx(
               'flex items-center gap-3 rounded-xl px-3 h-10 text-sm font-medium transition',
-              isActive ? 'bg-white text-navy shadow-lg shadow-black/10' : 'text-white/75 hover:bg-white/10 hover:text-white',
+              isOn(n) ? 'bg-white text-navy shadow-lg shadow-black/10' : 'text-white/75 hover:bg-white/10 hover:text-white',
             )}>
-            {({ isActive }) => (<>
+            {() => { const isActive = isOn(n); return (<>
               <n.icon className={cx('size-[18px]', isActive && 'text-primary')} />
               <span className="flex-1">{n.label}</span>
               {n.accent && <kbd className={cx('text-[10px] rounded px-1.5 py-0.5', isActive ? 'bg-primary-50 text-primary' : 'bg-white/10 text-white/70')}>F2</kbd>}
-            </>)}
+            </>) }}
           </NavLink>
         ))}
       </nav>
@@ -131,18 +142,29 @@ export function Layout() {
         )}
         <main className="flex-1 overflow-y-auto scrollbar-thin">
           <div className="mx-auto max-w-[1400px] p-4 sm:p-6 lg:p-8 pb-28 lg:pb-10">
+            {showTabs && (
+              <nav className="mb-5 -mt-1 flex gap-1 overflow-x-auto scrollbar-thin rounded-xl bg-slate-100 p-1 w-fit max-w-full" aria-label={current.label}>
+                {current.subs.map((x) => (
+                  <NavLink key={x.to} to={x.to} end
+                    className={({ isActive }) => cx('whitespace-nowrap rounded-lg px-3.5 h-9 grid place-items-center text-sm font-medium transition',
+                      isActive ? 'bg-white text-navy shadow-sm' : 'text-slate-600 hover:text-navy')}>
+                    {x.label}
+                  </NavLink>
+                ))}
+              </nav>
+            )}
             <Outlet />
           </div>
         </main>
 
         {/* Navigation mobile */}
         <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 grid grid-cols-5 pb-[env(safe-area-inset-bottom)]">
-          {[NAV[0], NAV[4], NAV[1], NAV[5], NAV[7]].map((n) => (
-            <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => cx('flex flex-col items-center justify-center gap-0.5 h-16 text-[11px] font-medium', isActive ? 'text-primary' : 'text-slate-500')}>
+          {[0, 3, 1, 2, 4].map((i) => items.find((g) => g.icon === NAV[i].icon)).filter((n) => !!n).map((n) => (
+            <NavLink key={n.to} to={n.to} end={n.end} className={() => cx('flex flex-col items-center justify-center gap-0.5 h-16 text-[11px] font-medium', isOn(n) ? 'text-primary' : 'text-slate-500')}>
               {n.accent
                 ? <span className="-mt-7 grid size-14 place-items-center rounded-2xl bg-gradient-to-br from-primary to-navy text-white shadow-lift ring-4 ring-white"><n.icon className="size-6" /></span>
                 : <n.icon className="size-5" />}
-              <span>{n.accent ? 'Vendre' : n.label.split(' ')[0]}</span>
+              <span>{n.short}</span>
             </NavLink>
           ))}
         </nav>
