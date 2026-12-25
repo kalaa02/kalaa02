@@ -51,7 +51,7 @@ export const GRANTABLE: { cap: Capability; label: string; text: string }[] = [
   { cap: 'sale.noStock', label: 'Vendre sans stock', text: 'Vendre un produit dont le stock affiché est insuffisant' },
   { cap: 'cash.close', label: 'Clôturer la caisse', text: 'Clôture du jour et annulation de dépenses' },
   { cap: 'inventory.close', label: 'Clôturer un inventaire', text: 'Appliquer les écarts d’inventaire au stock' },
-  { cap: 'reports.view', label: 'Voir les rapports', text: 'Chiffre d’affaires, marges et rapports' },
+  { cap: 'reports.view', label: 'Voir le chiffre d’affaires', text: 'Chiffre d’affaires, marges, bénéfices et valeur du stock (les rapports du travail journalier sont ouverts à tous)' },
   { cap: 'controlled.view', label: 'Produits contrôlés', text: 'Voir le registre des produits contrôlés' },
 ]
 export type { Capability }

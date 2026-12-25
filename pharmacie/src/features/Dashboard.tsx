@@ -16,6 +16,7 @@ import type { AppState } from '../domain/types'
 export function Dashboard() {
   const s = useStore((x) => x)
   const me = useMe()!
+  const fin = useCan()('reports.view')
   const nav = useNavigate()
   const stock = useStockMap()
   const today = todayISO()
@@ -32,14 +33,14 @@ export function Dashboard() {
     const top = new Map<string, number>()
     for (const sale of s.sales) {
       if (Date.parse(sale.createdAt) < Date.now() - 7 * 86400000) continue
-      for (const it of sale.items) top.set(it.productId, (top.get(it.productId) ?? 0) + it.lineTotal)
+      for (const it of sale.items) top.set(it.productId, (top.get(it.productId) ?? 0) + (fin ? it.lineTotal : it.baseQty))
     }
     const topList = [...top.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5)
       .map(([id, v]) => { const p = s.products.find((x) => x.id === id)!; return { label: productLabel(p), value: v, color: s.categories.find((c) => c.id === p.categoryId)?.color } })
     const week = days.slice(-7).reduce((a, d) => a + d.total, 0)
     const prevWeek = days.slice(-14, -7).reduce((a, d) => a + d.total, 0)
     return { days, t, y, cash, out, low, expiring, debt, topList, week, prevWeek, value: stockValue(s) }
-  }, [s, stock, today])
+  }, [s, stock, today, fin])
 
   const alerts = s.notifications.filter((n) => n.status !== 'processed').sort((a, b) => (a.severity === 'danger' ? -1 : 1) - (b.severity === 'danger' ? -1 : 1)).slice(0, 6)
   const lastSales = s.sales.slice(0, 6)
@@ -78,7 +79,7 @@ export function Dashboard() {
 
       {/* KPI */}
       <div className="grid grid-cols-2 xl:grid-cols-6 gap-3 sm:gap-4">
-        <Stat label="Ventes du jour" value={compactMoney(data.t.total)} icon={TrendingUp} trend={data.y.total ? ((data.t.total - data.y.total) / data.y.total) * 100 : undefined} hint="vs hier" onClick={() => nav('/ventes')} />
+        <Stat label="Ventes du jour" value={compactMoney(data.t.total)} icon={TrendingUp} trend={fin && data.y.total ? ((data.t.total - data.y.total) / data.y.total) * 100 : undefined} hint={fin ? 'vs hier' : undefined} onClick={() => nav('/ventes')} />
         <Stat label="Dépenses du jour" value={compactMoney(data.cash.expenses)} icon={TrendingDown} tone="violet" onClick={() => nav('/caisse')} />
         <Stat label="Caisse théorique" value={compactMoney(data.cash.theoretical)} icon={Banknote} tone="success" onClick={() => nav('/caisse')} />
         <Stat label="Ruptures" value={data.out.length} icon={PackageX} tone="danger" hint="produits" onClick={() => nav('/produits?filtre=rupture')} />
@@ -89,15 +90,15 @@ export function Dashboard() {
       <DailyRevenue s={s} />
 
       <div className="grid xl:grid-cols-3 gap-4 sm:gap-6">
-        <Card className="xl:col-span-2">
+        {fin && <Card className="xl:col-span-2">
           <CardHeader title="Chiffre d'affaires — 30 jours" subtitle={<>7 derniers jours : <b className="text-navy">{money(data.week)}</b> {data.prevWeek > 0 && <span className={data.week >= data.prevWeek ? 'text-success' : 'text-danger'}>({data.week >= data.prevWeek ? '+' : ''}{(((data.week - data.prevWeek) / data.prevWeek) * 100).toFixed(0)} %)</span>}</>} icon={TrendingUp}
             action={<Link to="/rapports" className="text-sm font-medium text-primary hover:underline">Rapports</Link>} />
           <div className="px-3 pb-3">
             <AreaChart data={data.days.map((d) => ({ label: d.date.slice(8, 10) + '/' + d.date.slice(5, 7), value: d.total, sub: `${d.count} ventes · ${new Date(d.date).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'short' })}` }))} />
           </div>
-        </Card>
+        </Card>}
 
-        <Card>
+        <Card className={fin ? '' : 'xl:col-span-3'}>
           <CardHeader title="Alertes prioritaires" subtitle="Liste actionnable" icon={AlertOctagon} action={<Link to="/notifications" className="text-sm font-medium text-primary hover:underline">Tout voir</Link>} />
           <div className="px-3 pb-3 space-y-1">
             {alerts.length === 0 && <Empty icon={Sparkles} title="Tout est en ordre" text="Aucune alerte active." />}
@@ -118,8 +119,8 @@ export function Dashboard() {
 
       <div className="grid lg:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-6">
         <Card>
-          <CardHeader title="Top produits — 7 jours" icon={Sparkles} />
-          <div className="px-5 pb-5">{data.topList.length ? <BarList items={data.topList} format={compactMoney} /> : <Empty icon={ShoppingCart} title="Pas encore de ventes" />}</div>
+          <CardHeader title={fin ? 'Top produits — 7 jours' : 'Produits les plus vendus — 7 jours'} subtitle={fin ? undefined : 'En quantités'} icon={Sparkles} />
+          <div className="px-5 pb-5">{data.topList.length ? <BarList items={data.topList} format={fin ? compactMoney : (v) => `${v} u.`} /> : <Empty icon={ShoppingCart} title="Pas encore de ventes" />}</div>
         </Card>
         <Card>
           <CardHeader title="Dernières ventes" icon={Receipt} action={<Button size="sm" variant="ghost" onClick={() => nav('/vente')} icon={Plus}>Nouvelle</Button>} />
@@ -140,7 +141,7 @@ export function Dashboard() {
             ))}
           </ul>
         </Card>
-        <Card className="lg:col-span-2 xl:col-span-1">
+        {fin && <Card className="lg:col-span-2 xl:col-span-1">
           <CardHeader title="Situation financière" icon={Banknote} />
           <div className="px-5 pb-5 space-y-4">
             {[
@@ -156,7 +157,7 @@ export function Dashboard() {
             ))}
             <p className="text-[11px] text-slate-400">Mis à jour {dateTimeFr(new Date().toISOString())}</p>
           </div>
-        </Card>
+        </Card>}
       </div>
     </div>
   )
@@ -167,8 +168,11 @@ const shift = (iso: string, days: number) => todayISO(new Date(new Date(iso + 'T
 /** Chiffre d'affaires jour par jour : un jour choisi en détail + les 14 derniers jours. */
 function DailyRevenue({ s }: { s: AppState }) {
   const can = useCan()
+  const fin = can('reports.view')
   const today = todayISO()
-  const [day, setDay] = useState(today)
+  const [picked, setDay] = useState(today)
+  // sans le droit « chiffre d'affaires » : la journée en cours seulement (utile pour la caisse), pas l'historique
+  const day = fin ? picked : today
   const d = useMemo(() => {
     const days = salesByDay(s, 60)
     const byDay = new Map(days.map((x) => [x.date, x]))
@@ -184,15 +188,15 @@ function DailyRevenue({ s }: { s: AppState }) {
   const label = (iso: string) => iso === today ? "Aujourd'hui" : iso === shift(today, -1) ? 'Hier' : new Date(iso + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })
   return (
     <Card>
-      <CardHeader title="Chiffre d'affaires par jour" subtitle="Ventes au téléphone + ventes reprises du cahier de caisse" icon={CalendarDays}
+      <CardHeader title={fin ? "Chiffre d'affaires par jour" : 'Ventes du jour'} subtitle="Ventes au téléphone + ventes reprises du cahier de caisse" icon={CalendarDays}
         action={<Link to="/cahier" className="text-sm font-medium text-primary hover:underline">Ajouter un cahier</Link>} />
-      <div className="px-5 pb-5 grid lg:grid-cols-[1fr_1.1fr] gap-6">
+      <div className={cx('px-5 pb-5 grid gap-6', fin && 'lg:grid-cols-[1fr_1.1fr]')}>
         <div>
-          <div className="flex items-center gap-2">
+          {fin && <div className="flex items-center gap-2">
             <Button size="sm" variant="secondary" onClick={() => setDay(shift(day, -1))} aria-label="Jour précédent"><ChevronLeft className="size-4" /></Button>
             <input type="date" max={today} value={day} onChange={(e) => e.target.value && setDay(e.target.value)} className="h-9 flex-1 min-w-0 rounded-xl ring-1 ring-slate-200 px-3 text-sm" />
             <Button size="sm" variant="secondary" disabled={day >= today} onClick={() => setDay(shift(day, 1))} aria-label="Jour suivant"><ChevronRight className="size-4" /></Button>
-          </div>
+          </div>}
           <p className="mt-4 text-sm text-slate-500 first-letter:uppercase">{label(day)}</p>
           <p className="text-4xl font-bold text-navy tabular tracking-tight">{money(d.sel.total)}</p>
           <p className="text-sm text-slate-500 mt-1">{d.sel.count} vente(s){d.closure && <> · <Badge tone="success">caisse clôturée</Badge></>}</p>
@@ -209,7 +213,7 @@ function DailyRevenue({ s }: { s: AppState }) {
             ))}
           </div>
         </div>
-        <div>
+        {fin && <div>
           <p className="text-xs font-medium text-slate-500 mb-2">14 derniers jours</p>
           <ul className="space-y-1">
             {d.last.map((x) => (
@@ -222,7 +226,7 @@ function DailyRevenue({ s }: { s: AppState }) {
               </li>
             ))}
           </ul>
-        </div>
+        </div>}
       </div>
     </Card>
   )
