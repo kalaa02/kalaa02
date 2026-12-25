@@ -56,13 +56,13 @@ export const KINDS: Record<TableKind, { label: string; text: string; fields: Fie
   invoices: {
     label: 'Factures (entrées)', text: 'Achats fournisseurs : une ligne par produit facturé. Arrivent en brouillon à vérifier.',
     fields: [
-      F('supplier', 'Fournisseur', ['fournisseur', 'grossiste', 'supplier', 'vendeur'], { required: true }),
+      F('supplier', 'Fournisseur', ['fournisseur', 'grossiste', 'supplier', 'vendeur'], { hint: 'sinon lu en haut de la facture' }),
       F('number', 'N° facture', ['n facture', 'numero facture', 'no facture', 'facture', 'num facture', 'invoice', 'reference', 'ref']),
       F('date', 'Date facture', ['date facture', 'date', 'date de facture', 'jour'], { not: NOT_DATE }),
       F('name', 'Produit', ['produit', 'designation', 'article', 'libelle', 'nom', 'medicament', 'description', 'item'], { required: true }),
       F('qty', 'Quantité', ['quantite', 'qte', 'nombre', 'nb', 'qty', 'quantite livree'], { required: true }),
       F('unitPrice', "Prix d'achat unitaire", ['prix unitaire', 'pu', "prix d'achat", 'prix achat', 'prix', 'p u', 'pa']),
-      F('amount', 'Montant ligne', ['montant', 'total', 'montant total', 'prix total', 'total ligne', 'montant ligne'], { not: ['facture', 'ttc', 'payer', 'remise', 'tva'] }),
+      F('amount', 'Montant ligne', ['montant', 'total', 'montant total', 'prix total', 'total ligne', 'montant ligne', 'pt', 'p t', 'mt', 'valeur'], { not: ['facture', 'ttc', 'payer', 'remise', 'tva'] }),
       F('expiry', 'Péremption', ['peremption', 'date de peremption', 'expiration', 'date exp', 'exp', 'dlu']),
       F('batch', 'N° de lot', ['lot', 'n lot', 'numero de lot', 'batch', 'no lot']),
       F('discountPct', 'Remise %', ['remise pct', 'pct remise', 'taux remise', 'taux de remise', 'remise en pct', 'pourcentage remise', 'remise pourcentage'], { hint: 'par facture' }),
@@ -172,8 +172,11 @@ export function guessKind(headers: Cell[], preferred?: TableKind): TableKind | u
   const m = (kind: TableKind) => autoMap(headers, kind)
   const fits = (kind: TableKind) => KINDS[kind].fields.every((f) => !f.required || m(kind)[f.key] !== undefined)
   if (preferred && fits(preferred)) return preferred
-  if (fits('invoices')) return 'invoices'
-  const sales = m('sales'), exp = m('expenses')
+  const inv = m('invoices'), sales = m('sales'), exp = m('expenses')
+  if (fits('invoices') && inv.supplier !== undefined) return 'invoices'
+  // sans colonne Fournisseur : une colonne Date fait penser à des ventes, sinon PU / PT à une facture de grossiste
+  if (fits('sales') && sales.date !== undefined && (sales.qty !== undefined || sales.amount !== undefined)) return 'sales'
+  if (fits('invoices') && (inv.unitPrice !== undefined || inv.amount !== undefined)) return 'invoices'
   if (fits('sales') && (sales.qty !== undefined || sales.amount !== undefined)) return 'sales'
   if (fits('expenses') && exp.note !== undefined) return 'expenses'
   if (fits('products')) return 'products'
@@ -199,7 +202,52 @@ export interface PreviewRow {
   date?: string; qty?: number; unit?: UnitType; amount?: number; unitPrice?: number; expiry?: string
 }
 
-export interface PreviewOptions { locationId: string; overrides: Record<number, string | null>; excluded: Set<number> }
+/** En-tête d'une facture de grossiste (fournisseur, n°, date, total…) quand ces informations ne sont pas en colonnes. */
+export interface InvoiceHeader { supplier: string; number: string; date: string; total: string; discountPct: string; discount: string; vat: string }
+export interface PreviewOptions { locationId: string; overrides: Record<number, string | null>; excluded: Set<number>; header?: InvoiceHeader }
+
+/**
+ * Lit l'en-tête d'une facture exportée par un grossiste : lignes au-dessus du tableau (fournisseur, « Facture N° … », date)
+ * et lignes de pied (« Net à payer », « Remise », « TVA »), avec le nom du fichier en secours (ex. « Facture_Sifa_26111046164.xlsx »).
+ */
+export function readInvoiceHeader(s: AppState, rows: Cell[][], headerRow: number, fileName = ''): InvoiceHeader {
+  const top = rows.slice(0, headerRow)
+  const topCells = top.flat().map(cellText).filter(Boolean)
+  const topText = topCells.join(' \n ')
+  const base = fileName.replace(/\.[a-z0-9]+$/i, '')
+  const h: InvoiceHeader = { supplier: '', number: '', date: '', total: '', discountPct: '', discount: '', vat: '' }
+  // N° de facture
+  const num = topText.match(/(?:facture|invoice|fact\.?|bon de livraison|bl)\s*(?:n[°ºo]\.?|num[ée]ro|no\.?)?\s*[:#]?\s*([A-Z]{0,4}[-/]?\d[\w\-/]{3,})/i)
+    ?? topText.match(/\bn[°º]\s*[:#]?\s*([A-Z]{0,4}[-/]?\d[\w\-/]{3,})/i)
+  h.number = num?.[1] ?? base.match(/(\d{5,})/)?.[1] ?? ''
+  // Date : première date lisible en haut
+  for (const c of top.flat()) {
+    const t = cellText(c)
+    if (c instanceof Date || /\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}/.test(t)) { const d = parseDate(c instanceof Date ? c : (t.match(/\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}/)?.[0] ?? t)); if (d) { h.date = d; break } }
+  }
+  // Fournisseur : un fournisseur connu cité en haut ou dans le nom du fichier, sinon le nom du fichier, sinon la première ligne
+  const hay = normalize(`${topText} ${base.replace(/[_-]+/g, ' ')}`)
+  const known = s.suppliers.filter((x) => x.name.trim().length >= 3).find((x) => hay.includes(normalize(x.name)) || normalize(x.name).split(/\s+/).some((w) => w.length >= 4 && new RegExp(`\\b${w}\\b`).test(hay)))
+  const fromFile = base.replace(/^(facture|invoice|fact|bl)[\s_-]*/i, '').replace(/[\s_-]*\d{4,}.*$/, '').replace(/[_-]+/g, ' ').trim()
+  const firstLine = topCells.find((t) => /\p{L}{3,}/u.test(t) && !/facture|invoice|date|client|tel|t[ée]l[ée]phone|adresse|page|n[°º]/i.test(t)) ?? ''
+  const fileOk = fromFile && /\p{L}{2,}/u.test(fromFile)
+  h.supplier = known?.name ?? (fileOk && firstLine && normalize(firstLine).includes(normalize(fromFile)) ? firstLine : fileOk ? fromFile.toUpperCase() : firstLine)
+  // Pied de facture : total, remise, TVA (libellé dans une cellule, montant plus à droite)
+  for (const r of rows.slice(headerRow + 1)) {
+    const cells = r.map(cellText)
+    cells.forEach((t, i) => {
+      const k = normalize(t)
+      if (!k || k.length > 40) return
+      const val = cells.slice(i + 1).map((x) => parseAmount(x)).find((n) => Number.isFinite(n) && n > 0)
+      const pct = t.match(/(\d+(?:[.,]\d+)?)\s*%/)?.[1]
+      if (/net a payer|total (net|ttc|general|facture)|montant (net|a payer)|^net$/.test(k) && val) h.total = String(val)
+      else if (/^total$/.test(k) && val && !h.total) h.total = String(val)
+      else if (/remise|escompte|ristourne/.test(k)) { if (pct) h.discountPct = pct.replace(',', '.'); else if (val && val < 100 && cells.slice(i + 1).some((x) => x.includes('%'))) h.discountPct = String(val); else if (val) h.discount = String(val) }
+      else if (/\btva\b/.test(k)) { if (pct) h.vat = pct.replace(',', '.'); else if (val && val <= 30) h.vat = String(val) }
+    })
+  }
+  return h
+}
 
 export function buildPreview(s: AppState, kind: TableKind, rows: Cell[][], headerRow: number, map: Mapping, opts: PreviewOptions): PreviewRow[] {
   const today = todayISO()
@@ -207,6 +255,13 @@ export function buildPreview(s: AppState, kind: TableKind, rows: Cell[][], heade
   rows.slice(headerRow + 1).forEach((r, i) => {
     const v: Record<string, Cell> = {}
     for (const f of KINDS[kind].fields) { const c = map[f.key]; v[f.key] = c === undefined ? undefined : r[c] }
+    // Facture : fournisseur, n°, date, total… pris dans l'en-tête quand ils ne sont pas dans une colonne
+    if (kind === 'invoices' && opts.header && cellText(v.name)) {
+      const hd = opts.header
+      const fill = (k: string, val: string) => { if (val && cellText(v[k]) === '') v[k] = val }
+      fill('supplier', hd.supplier); fill('number', hd.number); fill('date', hd.date ? hd.date.split('-').reverse().join('/') : ''); fill('total', hd.total)
+      fill('discountPct', hd.discountPct); fill('discountAmount', hd.discount); fill('vat', hd.vat)
+    }
     if (Object.values(v).every((x) => cellText(x) === '')) return
     const line = headerRow + i + 2
     const row: PreviewRow = { line, status: 'ok', messages: [], include: !opts.excluded.has(line), v }
@@ -215,6 +270,8 @@ export function buildPreview(s: AppState, kind: TableKind, rows: Cell[][], heade
     const name = cellText(v.name)
     // Les lignes « Total » des tableaux ne sont pas des articles
     if (/^(sous[- ]?)?total\b/i.test(name) || /^(sous[- ]?)?total\b/i.test(cellText(v.note))) return
+    // Pied de facture (Net à payer, Remise, TVA…) : pas de désignation ni de quantité
+    if ((kind === 'invoices' || kind === 'sales') && !name && !cellText(v.qty)) return
 
     if (kind === 'products') {
       if (!name) err('Nom du produit manquant.')
@@ -234,7 +291,7 @@ export function buildPreview(s: AppState, kind: TableKind, rows: Cell[][], heade
         else if (sq > 0) {
           row.qty = sq
           row.expiry = parseDate(v.expiry)
-          if (!row.expiry) err('Stock indiqué sans date de péremption valide.')
+          if (!row.expiry) warn('Sans date de péremption : produit enregistré, stock non ajouté (à saisir ensuite avec sa date).')
           if (row.productId) warn('Produit existant : ce stock sera AJOUTÉ au stock déjà enregistré.')
         }
       }
@@ -277,7 +334,7 @@ export function buildPreview(s: AppState, kind: TableKind, rows: Cell[][], heade
       if (kind === 'invoices' && row.unitPrice === undefined && pu === 0 && !(amount > 0)) { row.unitPrice = 0; row.amount = 0; warn('Ligne gratuite (prix 0).') }
       if (amount > 0 && pu > 0 && Math.abs(pu * row.qty! - amount) > Math.max(1, amount * 0.01)) warn(`Quantité × prix (${Math.round(pu * row.qty!)}) ≠ montant (${amount}).`)
       if (kind === 'invoices') {
-        if (!cellText(v.supplier)) err('Fournisseur manquant.')
+        if (!cellText(v.supplier)) err('Fournisseur manquant : indiquez-le dans « En-tête de la facture ».')
         row.date = parseDate(v.date) ?? today
         if (cellText(v.date) && !parseDate(v.date)) warn(`Date illisible « ${cellText(v.date)} » : date du jour utilisée.`)
         if (!(row.unitPrice! >= 0) || row.unitPrice === undefined) err("Prix d'achat manquant (prix unitaire ou montant).")
@@ -480,7 +537,8 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
       if (tot > 0 && !inv.declaredTotal) inv.declaredTotal = tot
       const p = r.productId ? s.products.find((x) => x.id === r.productId) : undefined
       // Quantités converties dans l'unité de base du produit (ex. 2 boîtes de 30 → 60 unités)
-      const factor = p && r.unit ? p.units.find((u) => u.unitType === r.unit)?.factorToBaseUnit ?? 1 : 1
+      // sans unité indiquée, une facture de grossiste compte en boîtes (le plus grand conditionnement)
+      const factor = !p ? 1 : r.unit ? p.units.find((u) => u.unitType === r.unit)?.factorToBaseUnit ?? 1 : Math.max(...p.units.map((u) => u.factorToBaseUnit))
       invs.get(k)!.lines.push({ name: cellText(r.v.name), qty: r.qty! * factor, unitPrice: Math.round((r.unitPrice! / factor) * 10000) / 10000, productId: r.isNew ? undefined : r.productId, expiryDate: r.expiry, batch: cellText(r.v.batch) || undefined })
     }
     const out = importInvoices(s, ctx, { format: 'pharmaflow-invoices/1', source: 'tableau', invoices: [...invs.values()] }, opts.locationId)
@@ -588,7 +646,9 @@ export const FORMAT_RULES: Record<TableKind, string[]> = {
   invoices: [
     'Une ligne par produit facturé. Les lignes d’une même facture ont le même Fournisseur et le même N° facture.',
     'Plusieurs factures dans un même fichier : c’est possible, elles sont séparées par le Fournisseur et le N° facture. Plusieurs feuilles : cochez « Toutes les feuilles ».',
-    'Obligatoire : Fournisseur, Produit, Quantité, et Prix d’achat unitaire ou Montant ligne.',
+    'Obligatoire : Produit (désignation, libellé), Quantité, et Prix d’achat unitaire (PU) ou Montant ligne (PT).',
+    'Facture exportée par le grossiste (fournisseur, n° et date écrits en haut, « Net à payer » en bas) : ces informations sont lues automatiquement et affichées dans « En-tête de la facture », à vérifier. Sinon, mettez des colonnes Fournisseur, N° facture et Date.',
+    'La facture est enregistrée en brouillon et s’ouvre pour être vérifiée et corrigée ; les dates de péremption peuvent être ajoutées avant la validation.',
     'Remise % ou Remise (FC), TVA % et Total facture : valeurs de la facture, sur la première ligne de la facture ou répétées sur chaque ligne.',
     'Calcul : total des lignes − remise, puis + TVA. Le résultat est comparé au « Total facture » : les écarts sont affichés avant l’import.',
     'La TVA est ajoutée au prix d’achat de chaque produit (coût réel).',

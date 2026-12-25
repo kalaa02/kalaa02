@@ -267,8 +267,10 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
   const [newSupplier, setNewSupplier] = useState(false)
   const [fromOcr, setFromOcr] = useState(!!inv?.fromOcr)
   const baseUnit = (pid: string): UnitType => s.products.find((p) => p.id === pid)?.units.find((u) => u.factorToBaseUnit === 1)?.unitType ?? 'unit'
-  const [lines, setLines] = useState<EditLine[]>(() => inv?.lines.map((l) => ({
-    key: l.id, lineId: l.id, productId: l.productId, unit: baseUnit(l.productId), qty: l.quantityBase, unitCost: l.purchasePriceBase, expiryDate: l.expiryDate,
+  // Ligne affichée dans le plus grand conditionnement qui tombe juste (ex. 200 comprimés = 2 boîtes de 100)
+  const bestUnit = (pid: string, qb: number) => { const p = s.products.find((x) => x.id === pid); const u = p?.units.filter((x) => qb > 0 && qb % x.factorToBaseUnit === 0).sort((a, b) => b.factorToBaseUnit - a.factorToBaseUnit)[0]; return { unit: u?.unitType ?? baseUnit(pid), f: u?.factorToBaseUnit ?? 1 } }
+  const [lines, setLines] = useState<EditLine[]>(() => inv?.lines.map((l) => ({ l, b: bestUnit(l.productId, l.quantityBase) })).map(({ l, b }) => ({
+    key: l.id, lineId: l.id, productId: l.productId, unit: b.unit, qty: l.quantityBase / b.f, unitCost: Math.round(l.purchasePriceBase * b.f * 100) / 100, expiryDate: l.expiryDate,
     batchNumber: l.batchNumber ?? '', rawName: l.rawName, confidence: l.confidence, flag: l.flag, note: l.note,
   })) ?? [])
   const [ocr, setOcr] = useState(false)
@@ -436,7 +438,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
                             {p && can('catalog.edit') && <Button type="button" size="sm" variant="ghost" title="Modifier ce produit (catégorie, conditionnement, unité de vente…)" onClick={() => setEditProduct(p.id)}><Pencil className="size-3.5" /></Button>}
                           </div>
                         </td>
-                        <td className="px-2 py-1.5 w-32"><Select aria-label="Unité" value={l.unit} onChange={(e) => up(l.key, { unit: e.target.value as UnitType })}>{(p?.units ?? [{ unitType: 'box' as UnitType }]).map((u) => <option key={u.unitType} value={u.unitType}>{unitTitle(p, u.unitType)}</option>)}</Select></td>
+                        <td className="px-2 py-1.5 min-w-32"><Select aria-label="Unité" value={l.unit} onChange={(e) => up(l.key, { unit: e.target.value as UnitType })}>{(p?.units ?? [{ unitType: 'box' as UnitType }]).map((u) => <option key={u.unitType} value={u.unitType}>{unitTitle(p, u.unitType)}</option>)}</Select></td>
                         <td className="px-2 py-1.5 w-20"><Input aria-label="Quantité" type="number" min={1} value={l.qty} onChange={(e) => up(l.key, { qty: Number(e.target.value) })} className="tabular" /></td>
                         <td className="px-2 py-1.5 w-28"><Input aria-label="Prix d'achat" type="number" min={0} value={l.unitCost || ''} onChange={(e) => up(l.key, { unitCost: Number(e.target.value) })} className={cx('tabular', !(l.unitCost > 0) && 'ring-amber-300')} /></td>
                         <td className="px-2 py-1.5 w-28">

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import * as S from '../data/services'
 import { createEmptyState } from '../data/seed'
 import { parseBoxText, sameIngredient, suggestCategory } from '../domain/productAssist'
-import { applyImport, autoMap, buildPreview, invoiceChecks, type Cell } from '../data/tableImport'
+import { applyImport, autoMap, buildPreview, invoiceChecks, readInvoiceHeader, type Cell } from '../data/tableImport'
 
 const setup = () => {
   const s = createEmptyState({ pharmacyName: 'Test', managerName: 'Resp', email: 'r@t.cd' })
@@ -62,5 +62,30 @@ describe('Achat ville', () => {
     expect(s.expenses.filter((e) => e.status === 'active')).toHaveLength(1)
     const [r] = S.cityPurchaseReport(s, day.slice(0, 7))
     expect(r).toMatchObject({ outflows: 5000, invoices: 4500, diff: -500 })
+  })
+})
+
+describe('facture de grossiste (en-tête au-dessus du tableau)', () => {
+  it('lit fournisseur, n°, date et net à payer, et importe en brouillon sans péremption', () => {
+    const { s, ctx, loc } = setup()
+    const rows: Cell[][] = [
+      ['SIFA SARL'], ['Av. Kasavubu, Lubumbashi'], ['FACTURE N° 26111046164'], ['Date : 20/12/2026'], [],
+      ['No.', 'LIBELLE', 'QTE', 'PU', 'PT'],
+      [1, 'ABBOCATH G24 1 PCE', 2, 500, 1000],
+      [2, 'AMOXICILLINE 500MG 10*10 CAPS', 2, 4000, 8000],
+      ['', '', '', 'NET A PAYER', 9000],
+    ]
+    const h = 5
+    const map = autoMap(rows[h], 'invoices')
+    expect(map).toMatchObject({ name: 1, qty: 2, unitPrice: 3, amount: 4 })
+    const head = readInvoiceHeader(s, rows, h, 'Facture_Sifa_26111046164.xlsx')
+    expect(head).toMatchObject({ supplier: 'SIFA SARL', number: '26111046164', date: '2026-12-20', total: '9000' })
+    const prev = buildPreview(s, 'invoices', rows, h, map, { locationId: loc, overrides: {}, excluded: new Set(), header: head })
+    expect(prev).toHaveLength(2)
+    expect(prev.every((r) => r.status !== 'error')).toBe(true)
+    expect(invoiceChecks(prev)[0]).toMatchObject({ total: 9000, diff: 0 })
+    const res = applyImport(s, ctx, 'invoices', prev, { locationId: loc })
+    const inv = s.invoices.find((i) => i.id === res.invoiceIds![0])!
+    expect(inv).toMatchObject({ status: 'draft', invoiceNumber: '26111046164', invoiceDate: '2026-12-20', declaredTotal: 9000, total: 9000 })
   })
 })
