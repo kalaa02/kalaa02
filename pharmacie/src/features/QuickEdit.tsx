@@ -4,7 +4,7 @@
 import { useState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { act, toast } from '../data/store'
-import { patchProduct, saveCatalogLists, saveCategory, setDiscountPrice, setProductCategory, setSalePrice, setSellableStock, updateLotInfo } from '../data/services'
+import { patchProduct, saveCatalogLists, saveCategory, setDiscountPrice, setPurchasePrice, setProductCategory, setSalePrice, setSellableStock, updateLotInfo } from '../data/services'
 import { DEFAULT_FORMS, describeQty, isExpired, normalize, suggestUnitName, todayISO, unitTitle, unitWord } from '../domain/rules'
 import { dateFr } from '../domain/format'
 import { cx } from '../components/ui'
@@ -217,5 +217,36 @@ export function PackCell({ s, p, editable, onOther, onManage }: { s: AppState; p
       <option value="other">Autre (ouvrir la fiche)…</option>
       <option value={NEW}>+ Nouveau conditionnement…</option>
     </select>
+  )
+}
+
+/** Marge d'un prix de vente par rapport au prix d'achat (même unité). */
+export function MarginTag({ sale, cost }: { sale: number; cost: number }) {
+  if (!(sale > 0) || !(cost > 0)) return <span className="text-xs text-slate-400">—</span>
+  const m = sale - cost, pct = Math.round((m / sale) * 100)
+  return <span className={cx('text-xs font-medium tabular whitespace-nowrap', m <= 0 ? 'text-red-600' : pct < 15 ? 'text-orange-600' : 'text-emerald-700')} title="Marge sur le prix de vente normal">
+    {m <= 0 ? 'Perte ' : '+'}{Math.round(Math.abs(m)).toLocaleString('fr-FR')} FC · {pct} %</span>
+}
+
+/** Prix d'achat (pour l'unité de vente affichée) : prix de référence modifiable ; vide = dernier lot reçu. */
+export function PurchaseCell({ p, unit, cost, editable }: { p: Product; unit: UnitType; cost: number; editable: boolean }) {
+  const f = p.units.find((u) => u.unitType === unit)?.factorToBaseUnit ?? 1
+  const shown = cost > 0 ? String(Math.round(cost * f)) : ''
+  const sale = Math.round(p.salePriceBase * f)
+  if (!editable) return <div className="tabular"><p className="text-sm text-slate-700">{shown ? `${Number(shown).toLocaleString('fr-FR')} FC` : '—'}</p><MarginTag sale={sale} cost={cost * f} /></div>
+  return (
+    <div>
+      <div className="flex items-center gap-1">
+        <CommitInput value={shown} inputMode="decimal" placeholder="Inconnu" aria-label={`Prix d'achat de ${p.name}`} className="w-24 min-w-24"
+          title={p.purchasePriceBase ? "Prix d'achat saisi" : "Prix du dernier lot reçu (modifiable)"}
+          onCommit={(v) => {
+            const n = v.trim() ? num(v) : 0
+            if (!(n >= 0)) { toast("Prix d'achat invalide.", 'danger'); return false }
+            return act((d, ctx) => { setPurchasePrice(d, ctx, p.id, n ? Math.round((n / f) * 10000) / 10000 : 0); return true }, { success: "Prix d'achat enregistré." }) ?? false
+          }} />
+        <span className="text-xs text-slate-400">FC</span>
+      </div>
+      <MarginTag sale={sale} cost={cost * f} />
+    </div>
   )
 }

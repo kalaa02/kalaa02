@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
-  AlertOctagon, ArrowRight, Banknote, CalendarClock, FileText, PackageX, Plus, ShoppingCart,
+  AlertOctagon, ArrowRight, Banknote, CalendarClock, CalendarX, FileText, PackageX, Plus, ShoppingCart,
   TrendingDown, TrendingUp, Wallet, Receipt, Sparkles, NotebookPen, ChevronLeft, ChevronRight, CalendarDays,
 } from 'lucide-react'
-import { Badge, Button, Card, CardHeader, Empty, Stat, cx } from '../components/ui'
+import { Badge, Button, Card, CardHeader, Empty, Stat, UrgencyBadge, cx } from '../components/ui'
+import { URGENCY } from '../domain/urgency'
 import { AreaChart, BarList } from '../components/charts'
 import { useStore } from '../data/store'
 import { cashSummary } from '../data/services'
@@ -28,7 +29,8 @@ export function Dashboard() {
     const cash = cashSummary(s, today)
     const out = s.products.filter((p) => p.active && (stock.get(p.id) ?? 0) <= 0)
     const low = s.products.filter((p) => p.active && (stock.get(p.id) ?? 0) > 0 && (stock.get(p.id) ?? 0) <= p.threshold)
-    const expiring = s.notifications.filter((n) => (n.type === 'expiry' || n.type === 'expired') && n.status !== 'processed')
+    const expiring = s.notifications.filter((n) => n.type === 'expiry' && n.status !== 'processed')
+    const expired = s.notifications.filter((n) => n.type === 'expired' && n.status !== 'processed')
     const debt = s.invoices.filter((i) => i.status === 'validated').reduce((a, i) => a + Math.max(0, i.total - i.payments.reduce((b, p) => b + p.amount, 0)), 0)
     const top = new Map<string, number>()
     for (const sale of s.sales) {
@@ -39,10 +41,10 @@ export function Dashboard() {
       .map(([id, v]) => { const p = s.products.find((x) => x.id === id)!; return { label: productLabel(p), value: v, color: s.categories.find((c) => c.id === p.categoryId)?.color } })
     const week = days.slice(-7).reduce((a, d) => a + d.total, 0)
     const prevWeek = days.slice(-14, -7).reduce((a, d) => a + d.total, 0)
-    return { days, t, y, cash, out, low, expiring, debt, topList, week, prevWeek, value: stockValue(s) }
+    return { days, t, y, cash, out, low, expiring, expired, debt, topList, week, prevWeek, value: stockValue(s) }
   }, [s, stock, today, fin])
 
-  const alerts = s.notifications.filter((n) => n.status !== 'processed').sort((a, b) => (a.severity === 'danger' ? -1 : 1) - (b.severity === 'danger' ? -1 : 1)).slice(0, 6)
+  const alerts = s.notifications.filter((n) => n.status !== 'processed').sort((a, b) => URGENCY[a.type].rank - URGENCY[b.type].rank || b.createdAt.localeCompare(a.createdAt)).slice(0, 6)
   const lastSales = s.sales.slice(0, 6)
   const hour = new Date().getHours()
 
@@ -78,13 +80,14 @@ export function Dashboard() {
       </div>
 
       {/* KPI */}
-      <div className="grid grid-cols-2 xl:grid-cols-6 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-7 gap-3 sm:gap-4">
         <Stat label="Ventes du jour" value={compactMoney(data.t.total)} icon={TrendingUp} trend={fin && data.y.total ? ((data.t.total - data.y.total) / data.y.total) * 100 : undefined} hint={fin ? 'vs hier' : undefined} onClick={() => nav('/ventes')} />
-        <Stat label="Dépenses du jour" value={compactMoney(data.cash.expenses)} icon={TrendingDown} tone="violet" onClick={() => nav('/caisse')} />
+        <Stat label="Dépenses du jour" value={compactMoney(data.cash.expenses)} icon={TrendingDown} tone="navy" onClick={() => nav('/caisse')} />
         <Stat label="Caisse théorique" value={compactMoney(data.cash.theoretical)} icon={Banknote} tone="success" onClick={() => nav('/caisse')} />
-        <Stat label="Ruptures" value={data.out.length} icon={PackageX} tone="danger" hint="produits" onClick={() => nav('/produits?filtre=rupture')} />
-        <Stat label="Sous le seuil" value={data.low.length} icon={AlertOctagon} tone="warning" hint="produits" onClick={() => nav('/reappro')} />
-        <Stat label="Péremptions" value={data.expiring.length} icon={CalendarClock} tone="warning" hint={`lots ≤ ${s.settings.expiryAlertDays} j`} onClick={() => nav('/stock?vue=peremption')} />
+        <Stat label="Périmés en stock" value={data.expired.length} icon={CalendarX} tone="red" hint="lots à retirer" onClick={() => nav('/produits?filtre=perime')} />
+        <Stat label="Ruptures" value={data.out.length} icon={PackageX} tone="purple" hint="produits" onClick={() => nav('/produits?filtre=rupture')} />
+        <Stat label="Péremption proche" value={data.expiring.length} icon={CalendarClock} tone="orange" hint={`lots ≤ ${s.settings.expiryAlertDays} j`} onClick={() => nav('/produits?filtre=peremption')} />
+        <Stat label="Sous le seuil" value={data.low.length} icon={AlertOctagon} tone="yellow" hint="produits" onClick={() => nav('/produits?filtre=seuil')} />
       </div>
 
       <DailyRevenue s={s} />
@@ -105,9 +108,9 @@ export function Dashboard() {
             {alerts.map((a) => (
               <button key={a.id} onClick={() => nav(a.entityType === 'product' ? `/produits/${a.entityId}` : a.entityType === 'lot' ? `/produits/${s.lots.find((l) => l.id === a.entityId)?.productId}` : a.entityType === 'invoice' ? `/achats/${a.entityId}` : '/notifications')}
                 className="w-full flex items-start gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-slate-50 transition group">
-                <span className={cx('mt-1 size-2 rounded-full shrink-0', a.severity === 'danger' ? 'bg-danger ring-4 ring-red-100' : 'bg-warning ring-4 ring-amber-100')} />
+                <span className={cx('mt-1 size-2.5 rounded-full shrink-0 ring-4', URGENCY[a.type].dot)} />
                 <span className="flex-1 min-w-0">
-                  <span className="block text-sm font-medium text-navy">{a.title}</span>
+                  <span className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-navy">{a.title} <UrgencyBadge kind={a.type} /></span>
                   <span className="block text-xs text-slate-500 line-clamp-2">{a.body}</span>
                 </span>
                 <ArrowRight className="size-4 text-slate-300 group-hover:text-primary mt-1" />

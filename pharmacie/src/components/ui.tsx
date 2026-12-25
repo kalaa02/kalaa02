@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react'
 import { X, type LucideIcon } from 'lucide-react'
+import { LEGEND, URGENCY, type Urgency } from '../domain/urgency'
 
 export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ')
 
@@ -147,7 +148,7 @@ export function Empty({ icon: Icon, title, text, action }: { icon: LucideIcon; t
 }
 
 export function Stat({ label, value, icon: Icon, tone = 'primary', hint, onClick, trend }:
-  { label: string; value: ReactNode; icon: LucideIcon; tone?: 'primary' | 'success' | 'warning' | 'danger' | 'navy' | 'violet'; hint?: ReactNode; onClick?: () => void; trend?: number }) {
+  { label: string; value: ReactNode; icon: LucideIcon; tone?: 'primary' | 'success' | 'warning' | 'danger' | 'navy' | 'violet' | 'red' | 'purple' | 'orange' | 'yellow'; hint?: ReactNode; onClick?: () => void; trend?: number }) {
   const t = {
     primary: 'from-primary/15 to-primary/5 text-primary',
     success: 'from-success/15 to-success/5 text-success',
@@ -155,6 +156,10 @@ export function Stat({ label, value, icon: Icon, tone = 'primary', hint, onClick
     danger: 'from-danger/15 to-danger/5 text-danger',
     navy: 'from-navy/15 to-navy/5 text-navy',
     violet: 'from-violet-500/15 to-violet-500/5 text-violet-600',
+    red: 'from-red-600/20 to-red-600/5 text-red-600',
+    purple: 'from-violet-600/20 to-violet-600/5 text-violet-700',
+    orange: 'from-orange-500/20 to-orange-500/5 text-orange-600',
+    yellow: 'from-yellow-400/30 to-yellow-400/5 text-yellow-700',
   }[tone]
   return (
     <Card className={cx('p-4 sm:p-5 group relative overflow-hidden', onClick && 'cursor-pointer hover:shadow-lift hover:-translate-y-0.5 transition')} onClick={onClick}>
@@ -203,8 +208,8 @@ export function Table({ head, children, className }: { head: ReactNode[]; childr
   )
 }
 
-export function Progress({ value, tone = 'primary' }: { value: number; tone?: 'primary' | 'warning' | 'danger' | 'success' }) {
-  const c = { primary: 'bg-primary', warning: 'bg-warning', danger: 'bg-danger', success: 'bg-success' }[tone]
+export function Progress({ value, tone = 'primary' }: { value: number; tone?: 'primary' | 'warning' | 'danger' | 'success' | 'purple' | 'yellow' }) {
+  const c = { primary: 'bg-primary', warning: 'bg-warning', danger: 'bg-danger', success: 'bg-success', purple: 'bg-violet-600', yellow: 'bg-yellow-400' }[tone]
   return <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden"><div className={cx('h-full rounded-full transition-all', c)} style={{ width: `${Math.max(2, Math.min(100, value))}%` }} /></div>
 }
 
@@ -223,4 +228,15 @@ export function Confirm({ open, onClose, onConfirm, title, text, confirmLabel = 
       {children}
     </Modal>
   )
+}
+
+/** Pastille de couleur d'urgence (même code couleur partout). */
+export function UrgencyBadge({ kind, children, className }: { kind: Urgency; children?: ReactNode; className?: string }) {
+  const u = URGENCY[kind]
+  return <span title={u.hint} className={cx('inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset whitespace-nowrap', u.badge, className)}>{children ?? u.label}</span>
+}
+
+/** Légende des couleurs d'urgence. */
+export function UrgencyLegend({ kinds = LEGEND, className }: { kinds?: Urgency[]; className?: string }) {
+  return <div className={cx('flex flex-wrap items-center gap-1.5 text-xs text-slate-500', className)}><span>Couleurs :</span>{kinds.map((k) => <UrgencyBadge key={k} kind={k} />)}</div>
 }

@@ -38,6 +38,8 @@ export interface Product {
   salePriceBase: number
   /** prix au rabais facultatif (par unité de base) : le vendeur choisit à la caisse le prix normal ou ce prix */
   discountPriceBase?: number
+  /** prix d'achat de référence (par unité de base), saisi à la main ; sinon celui du dernier lot reçu */
+  purchasePriceBase?: number
   /** Seuil d'alerte en unités canoniques */
   threshold: number
   controlled: boolean
@@ -154,6 +156,10 @@ export interface Sale {
   offline: boolean
   reversalOf?: string
   reversedBy?: string
+  /** vente qui remplace une vente corrigée par le Responsable */
+  correctionOf?: string
+  /** vente de remplacement (cette vente a été corrigée) */
+  correctedBy?: string
   exception?: { justification: string; approvedBy: string }
   /** 'journal' : vente reprise d'un cahier de caisse manuscrit */
   source?: 'pos' | 'journal' | 'import'
@@ -269,7 +275,7 @@ export interface InventorySession {
   deletedBy?: string
 }
 
-export type NotificationType = 'out_of_stock' | 'low_stock' | 'expiry' | 'expired' | 'debt' | 'anomaly'
+export type NotificationType = 'out_of_stock' | 'low_stock' | 'expiry' | 'expired' | 'debt' | 'anomaly' | 'requisition'
 export type Severity = 'info' | 'warning' | 'danger'
 
 export interface AppNotification {
@@ -321,6 +327,8 @@ export interface Settings {
   operatorCanSeeReports: boolean
   defaultSaleLocationId: string
   forecastDays: number
+  /** heure de l'alerte quotidienne de réquisition (« 17:00 ») ; vide = désactivée ; absente = 17:00 */
+  requisitionTime?: string
   /** Formes proposées (Comprimé, Sirop…). Absent : liste par défaut. */
   forms?: string[]
   /** Conditionnements ajoutés par la pharmacie */

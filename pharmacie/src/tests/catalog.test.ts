@@ -155,3 +155,51 @@ describe('prix au rabais', () => {
     expect(s.products.find((x) => x.id === p.id)!.discountPriceBase).toBeUndefined()
   })
 })
+
+describe('Responsable : correction des ventes', () => {
+  it('remplace la vente au même jour et au même vendeur ; stock et total justes', () => {
+    const { s, ctx, loc, p } = setup()
+    S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 100, expiryDate: y(1), purchasePriceBase: 20, locationId: loc })
+    S.saveUser(s, ctx, { displayName: 'Vendeur', email: 'v@t.cd', role: 'operator' })
+    const seller = s.users.find((u) => u.email === 'v@t.cd')!
+    const sold = S.createSale(s, { ...ctx, actor: seller }, { lines: [{ productId: p.id, unit: 'blister', qty: 3 }], locationId: loc, operationId: 'op-v1' })
+    expect(sellableQty(p.id, s.balances, s.lots, loc)).toBe(70)
+    // un vendeur ne peut pas corriger, ni imposer un prix
+    expect(() => S.correctSale(s, { ...ctx, actor: seller }, { saleId: sold.id, reason: 'x', lines: [] })).toThrow()
+    expect(() => S.createSale(s, { ...ctx, actor: seller }, { lines: [{ productId: p.id, unit: 'blister', qty: 1, price: 1 }], locationId: loc, operationId: 'op-v2' })).toThrow()
+    const fixed = S.correctSale(s, ctx, { saleId: sold.id, reason: 'une seule plaquette, prix négocié', lines: [{ productId: p.id, unit: 'blister', qty: 1, price: 450 }] })
+    expect(sellableQty(p.id, s.balances, s.lots, loc)).toBe(90)
+    expect(fixed).toMatchObject({ total: 450, createdAt: sold.createdAt, createdBy: seller.id, correctionOf: sold.id })
+    const orig = s.sales.find((x) => x.id === sold.id)!
+    expect(orig.status).toBe('reversed'); expect(orig.correctedBy).toBe(fixed.id)
+    const dayTotal = s.sales.filter((x) => x.createdAt === sold.createdAt).reduce((a, x) => a + x.total, 0)
+    expect(dayTotal).toBe(450)
+    expect(() => S.correctSale(s, ctx, { saleId: sold.id, reason: 'encore', lines: [{ productId: p.id, unit: 'blister', qty: 1 }] })).toThrow()
+  })
+})
+
+describe('notifications et réquisition', () => {
+  it('garde 15 notifications traitées au plus ; une réquisition par jour à l’heure réglée', () => {
+    const { s, ctx } = setup()
+    for (let i = 0; i < 30; i++) s.notifications.push({ id: `n${i}`, key: `k${i}`, type: 'low_stock', severity: 'warning', entityType: 'product', entityId: 'x', title: 't', body: 'b', status: 'processed', createdAt: new Date(2026, 0, 1, 0, i).toISOString() })
+    s.notifications.push({ id: 'u', key: 'ku', type: 'expired', severity: 'danger', entityType: 'lot', entityId: 'l', title: 't', body: 'b', status: 'unread', createdAt: ctx.now })
+    S.pruneNotifications(s)
+    expect(s.notifications.filter((n) => n.status === 'processed')).toHaveLength(15)
+    expect(s.notifications.some((n) => n.id === 'n29') && !s.notifications.some((n) => n.id === 'n0')).toBe(true)
+    expect(s.notifications.some((n) => n.id === 'u')).toBe(true)
+    s.settings.requisitionTime = '17:00'
+    const at = (h: number) => new Date(2026, 5, 10, h, 5)
+    expect(S.requisitionDue(s, at(16))).toBe(false)
+    expect(S.requisitionDue(s, at(17))).toBe(true)
+    S.createRequisitionNotice(s, { ...ctx, now: at(17).toISOString() })
+    expect(S.requisitionDue(s, at(18))).toBe(false)
+    s.settings.requisitionTime = ''
+    expect(S.requisitionDue(s, at(18))).toBe(false)
+  })
+  it('prix d’achat de référence : utilisé quand aucun lot, historisé', () => {
+    const { s, ctx, p } = setup()
+    S.setPurchasePrice(s, ctx, p.id, 30)
+    expect(s.products.find((x) => x.id === p.id)!.purchasePriceBase).toBe(30)
+    expect(s.priceHistory[0]).toMatchObject({ priceType: 'purchase', newValue: 30 })
+  })
+})

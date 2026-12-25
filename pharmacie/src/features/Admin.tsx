@@ -173,6 +173,7 @@ function SettingsTab() {
         <div className="grid grid-cols-2 gap-4">
           <Field label="Alerte péremption (jours)"><Input type="number" min={1} value={f.expiryAlertDays} onChange={(e) => setF({ ...f, expiryAlertDays: Number(e.target.value) })} /></Field>
           <Field label="Historique de prévision (jours)"><Input type="number" min={7} value={f.forecastDays} onChange={(e) => setF({ ...f, forecastDays: Number(e.target.value) })} /></Field>
+          <Field label="Alerte de réquisition (chaque jour à)" hint="Vide = pas d'alerte. Une notification liste les produits à commander."><Input type="time" value={f.requisitionTime ?? '17:00'} onChange={(e) => setF({ ...f, requisitionTime: e.target.value })} /></Field>
         </div>
         {toggle("blindCount", "Comptage aveugle par défaut", "Masque les quantités théoriques pendant l'inventaire")}
         {toggle("operatorCanValidateInvoice", "Les opérateurs peuvent valider les factures", "Sinon, validation responsable uniquement")}

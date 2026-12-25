@@ -83,6 +83,20 @@ export function salesByDay(s: AppState, days: number, endISO = todayISO()) {
   return out
 }
 
+/** Prix d'achat par unité de base : prix de référence de la fiche, sinon celui du lot reçu le plus récent. */
+export function purchaseCost(s: Pick<AppState, 'lots'>, p: Pick<Product, 'id' | 'purchasePriceBase'>): number {
+  if (p.purchasePriceBase && p.purchasePriceBase > 0) return p.purchasePriceBase
+  let best: { at: string; cost: number } | undefined
+  for (const l of s.lots) if (l.productId === p.id && l.purchasePriceBase > 0 && (!best || l.createdAt > best.at)) best = { at: l.createdAt, cost: l.purchasePriceBase }
+  return best?.cost ?? 0
+}
+
+export function usePurchaseCosts() {
+  const lots = useStore((s) => s.lots)
+  const products = useStore((s) => s.products)
+  return useMemo(() => new Map(products.map((p) => [p.id, purchaseCost({ lots }, p)])), [lots, products])
+}
+
 export function soldQty(s: AppState, productId: string, days: number) {
   const from = Date.now() - days * 86400000
   let q = 0

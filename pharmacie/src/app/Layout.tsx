@@ -5,10 +5,10 @@ import {
   Settings, ShoppingCart, Truck, Wifi, WifiOff, CheckCircle2, AlertTriangle, Info, RefreshCcw, Receipt,
 } from 'lucide-react'
 import { Avatar, Badge, cx } from '../components/ui'
-import { isForcedOffline, logout, setForcedOffline, useOnline, useStore, useToasts } from '../data/store'
+import { act, getState, isForcedOffline, logout, setForcedOffline, useOnline, useStore, useToasts } from '../data/store'
 import { useCan, useMe } from '../data/selectors'
 import { GlobalSearch } from './GlobalSearch'
-import { activeGrants } from '../data/services'
+import { activeGrants, createRequisitionNotice, requisitionDue } from '../data/services'
 
 type Cap = 'reports.view' | 'users.manage'
 interface Sub { to: string; label: string; cap?: Cap }
@@ -46,6 +46,21 @@ export function Layout() {
 
   const [account, setAccount] = useState(false)
   useEffect(() => { setDrawer(false); setAccount(false) }, [loc.pathname])
+  // Réquisition quotidienne à l'heure réglée (Équipe & réglages) : une notification par jour, pour le Responsable
+  const isManager = can('reports.view')
+  useEffect(() => {
+    if (!isManager) return
+    const check = () => {
+      if (!requisitionDue(getState())) return
+      const n = act((d, c) => createRequisitionNotice(d, c), { silent: true })
+      if (n && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        try { new Notification(n.title, { body: n.body, icon: './favicon.svg' }) } catch { /* notifications système indisponibles */ }
+      }
+    }
+    check()
+    const t = window.setInterval(check, 60_000)
+    return () => window.clearInterval(t)
+  }, [isManager])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearchOpen(true) }
@@ -163,7 +178,7 @@ export function Layout() {
             </button>
             <NavLink to="/notifications" className="relative rounded-xl p-2.5 text-slate-600 hover:bg-slate-100" aria-label="Notifications">
               <Bell className="size-5" />
-              {unread > 0 && <span className="absolute top-1 right-1 min-w-4 h-4 rounded-full bg-danger text-white text-[10px] font-bold grid place-items-center px-1 ring-2 ring-background">{unread > 99 ? '99+' : unread}</span>}
+              {unread > 0 && <span className="absolute top-1 right-1 min-w-4 h-4 rounded-full bg-danger text-white text-[10px] font-bold grid place-items-center px-1 ring-2 ring-background">{unread > 15 ? '15+' : unread}</span>}
             </NavLink>
             <div className="relative lg:hidden">
               <button onClick={() => setAccount(!account)} aria-label="Mon compte" aria-expanded={account} className="rounded-full p-0.5 ring-2 ring-transparent hover:ring-slate-200">
