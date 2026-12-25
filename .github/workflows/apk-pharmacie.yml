@@ -1,0 +1,73 @@
+# Construit l'APK Android de PharmaFlow à chaque modification de main et le publie
+# dans la version GitHub « apk » : https://github.com/kalaa02/kalaa02/releases/download/apk/PharmaFlow.apk
+# La clé de signature vient des secrets du dépôt (jamais du code) :
+#   ANDROID_KEYSTORE_BASE64   : le fichier de clé (.p12) encodé en base64
+#   ANDROID_KEYSTORE_PASSWORD : son mot de passe
+name: APK Android PharmaFlow
+
+on:
+  push:
+    branches: [main]
+    paths: ['pharmacie/**', '.github/workflows/apk-pharmacie.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pharmacie
+    env:
+      HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+    steps:
+      - name: Clé de signature présente ?
+        if: env.HAS_KEY != 'true'
+        working-directory: .
+        run: |
+          echo "::error::Ajoutez les secrets ANDROID_KEYSTORE_BASE64 et ANDROID_KEYSTORE_PASSWORD (Settings → Secrets and variables → Actions)."
+          exit 1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: pharmacie/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: SDK Android
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx cap sync android
+      - name: APK signé
+        working-directory: pharmacie/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          export APK_VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))
+          export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/pharmaflow-release.p12"
+          echo "$KEYSTORE_B64" | base64 -d > "$ANDROID_KEYSTORE_FILE"
+          export APK_VERSION_NAME="1.$APK_VERSION_CODE ($(TZ=Africa/Lubumbashi date '+%d/%m/%Y %H:%M'))"
+          ./gradlew assembleRelease --no-daemon -q
+          rm -f "$ANDROID_KEYSTORE_FILE"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/PharmaFlow.apk"
+          echo "APK_VERSION_NAME=$APK_VERSION_NAME" >> "$GITHUB_ENV"
+      - name: Publier dans la version « apk »
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view apk >/dev/null 2>&1 || gh release create apk --title "PharmaFlow Android" --notes "Dernier APK Android, reconstruit à chaque modification de l'application."
+          gh release upload apk "$RUNNER_TEMP/PharmaFlow.apk" --clobber
+          gh release edit apk --notes "Dernier APK Android : version $APK_VERSION_NAME. Téléchargez PharmaFlow.apk ci-dessous ; il remplace la version installée sans la désinstaller."
