@@ -78,6 +78,25 @@ Le bouton **Importer Excel** se trouve dans Produits, Historique des ventes, Ach
   - hors ligne, Firebase garde les écritures et les envoie au retour du réseau.
 - **Test local** : avec `localStorage['pharmaflow.emulator'] = '1'`, l'application utilise les émulateurs Firebase (auth sur le port 9099, Firestore sur le port 8080).
 
+## Application Android (APK)
+
+L'APK est fait avec Capacitor : le même code que la version web, embarqué dans l'application
+(dossier `android/`, configuration `capacitor.config.ts`). Il fonctionne hors ligne dès l'installation.
+
+Construire : Node 24 ou plus, JDK 21 et le SDK Android (`ANDROID_HOME`), puis
+
+```
+npm ci
+npm run apk   # → android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+* L'APK embarque le code du moment : après une modification, il faut reconstruire et réinstaller l'APK
+  (la version web, elle, se met à jour seule).
+* L'APK de test est signé avec la clé de débogage de la machine qui le construit. Un APK construit
+  sur une autre machine ne peut pas remplacer le précédent : il faut désinstaller puis réinstaller
+  (les données reviennent par la synchronisation Firebase).
+* Ses données locales sont séparées de celles de la version web installée depuis le navigateur.
+
 ## Architecture
 
 ```
