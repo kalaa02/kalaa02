@@ -1,14 +1,16 @@
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ProductForm } from './ProductForm'
-import { Camera, Download, Eraser, FileSpreadsheet, Lock, Package, Plus, Search, Tags } from 'lucide-react'
+import { Camera, Check, Download, Eraser, FileSpreadsheet, GitMerge, Lock, Package, PencilLine, Plus, Search, Tags, Trash2 } from 'lucide-react'
+import { CategoryCell, ExpiryCell, FormCell, PackCell, PriceCell, StockCell } from './QuickEdit'
+import { DeleteProductsModal, MergeProductsModal } from './MergeProducts'
 import { CatalogSettings } from './CatalogSettings'
 import { TableImport } from './TableImport'
 import { ResetStockModal, SelectionBar } from './ResetStock'
 import { CameraScanner } from '../components/CameraScanner'
 import { findByCode } from '../domain/gs1'
 import { getState, toast } from '../data/store'
-import { Badge, Button, Card, Empty, Input, PageHeader, Progress, Select, Table, Tabs } from '../components/ui'
+import { Badge, Button, Card, cx, Empty, Input, PageHeader, Progress, Select, Table, Tabs } from '../components/ui'
 import { useStore } from '../data/store'
 import { productLabel, useCan, useStockMap } from '../data/selectors'
 import { unitTitle, unitWord, describeQty, normalize, unitPrice } from '../domain/rules'
@@ -35,19 +37,30 @@ export function Products() {
   const [sel, setSel] = useState<Set<string>>(new Set())
   const [resetting, setResetting] = useState<false | 'sel' | 'all'>(false)
   const canReset = can('stock.adjust')
+  const canCatalog = can('catalog.edit')
+  const canSelect = canReset || canCatalog
+  const [merging, setMerging] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const canQuick = can('catalog.edit') || can('stock.adjust') || can('lot.edit')
+  // Mode « Modifier dans la liste » : mémorisé sur cet appareil, désactivé par défaut (pas de changement par erreur).
+  const [quick, setQuickRaw] = useState(() => localStorage.getItem('pharmaflow.quickEdit') === '1')
+  const setQuick = (v: boolean) => { setQuickRaw(v); localStorage.setItem('pharmaflow.quickEdit', v ? '1' : '0') }
+  const editMode = quick && canQuick
+  const [pendingExpiry, setPendingExpiry] = useState<Record<string, string>>({})
   const toggle = (id: string) => { const n = new Set(sel); if (n.has(id)) n.delete(id); else n.add(id); setSel(n) }
 
+  const live = useMemo(() => s.products.filter((p) => !p.deletedAt), [s.products])
   const counts = useMemo(() => ({
-    all: s.products.filter((p) => p.active).length,
-    rupture: s.products.filter((p) => p.active && (stock.get(p.id) ?? 0) <= 0).length,
-    seuil: s.products.filter((p) => p.active && (stock.get(p.id) ?? 0) > 0 && (stock.get(p.id) ?? 0) <= p.threshold).length,
-    controle: s.products.filter((p) => p.controlled).length,
-    inactif: s.products.filter((p) => !p.active).length,
-  }), [s.products, stock])
+    all: live.filter((p) => p.active).length,
+    rupture: live.filter((p) => p.active && (stock.get(p.id) ?? 0) <= 0).length,
+    seuil: live.filter((p) => p.active && (stock.get(p.id) ?? 0) > 0 && (stock.get(p.id) ?? 0) <= p.threshold).length,
+    controle: live.filter((p) => p.controlled).length,
+    inactif: live.filter((p) => !p.active).length,
+  }), [live, stock])
 
   const list = useMemo(() => {
     const words = normalize(q).split(/\s+/).filter(Boolean)
-    return s.products.filter((p) => {
+    return live.filter((p) => {
       const st = stock.get(p.id) ?? 0
       if (filter === 'inactif' ? p.active : !p.active) return false
       if (filter === 'rupture' && st > 0) return false
@@ -57,7 +70,7 @@ export function Products() {
       const hay = normalize(`${p.name} ${p.dosage} ${p.form} ${p.aliases.join(' ')} ${p.barcodes.join(' ')}`)
       return words.every((w) => hay.includes(w))
     }).sort((a, b) => a.name.localeCompare(b.name))
-  }, [s.products, stock, q, cat, filter])
+  }, [live, stock, q, cat, filter])
 
   return (
     <div>
@@ -69,6 +82,8 @@ export function Products() {
           {can('catalog.edit') && <Button variant="secondary" icon={Tags} onClick={() => setCatalog(true)}>Catégories & conditionnements</Button>}
           {can('catalog.edit') && <Button variant="secondary" icon={FileSpreadsheet} onClick={() => setImporting(true)}>Importer Excel</Button>}
           <Button variant="secondary" icon={Camera} onClick={() => setScanning(true)}>Scanner</Button>
+          {canQuick && <Button variant={editMode ? 'primary' : 'secondary'} icon={editMode ? Check : PencilLine} onClick={() => setQuick(!editMode)}
+            title="Modifier catégorie, prix, péremption et stock directement dans la liste">{editMode ? 'Terminer les modifications' : 'Modifier dans la liste'}</Button>}
           {can('catalog.edit') && <Button icon={Plus} onClick={() => { setNewCode(undefined); setEditing('new') }}>Nouveau produit</Button>}
         </>} />
       <Card>
@@ -91,35 +106,46 @@ export function Products() {
             </Select>
           </div>
         </div>
+        {editMode && <p className="px-4 py-2.5 text-sm bg-amber-50 text-amber-800 border-b border-amber-100">
+          Modification rapide : chaque case est enregistrée quand vous la quittez (ou avec Entrée) ; Échap annule. Un changement de stock crée un ajustement visible dans l'historique.
+          Pour un produit sans lot, choisissez d'abord la péremption, puis tapez le stock.</p>}
         {list.length === 0 ? <Empty icon={Package} title="Aucun produit" text="Modifiez les filtres ou créez un produit." /> : (
           <>
-          {canReset && <SelectionBar count={sel.size} onReset={() => setResetting('sel')} onClear={() => setSel(new Set())} />}
-          <Table head={[...(canReset ? [<input key="all" type="checkbox" className="size-4 accent-primary align-middle" aria-label="Tout sélectionner"
+          {canSelect && <SelectionBar count={sel.size} onReset={canReset ? () => setResetting('sel') : undefined} onClear={() => setSel(new Set())}>
+            {canCatalog && <Button size="sm" variant="secondary" icon={GitMerge} disabled={sel.size < 2} title={sel.size < 2 ? 'Cochez au moins deux produits identiques' : undefined} onClick={() => setMerging(true)}>Fusionner</Button>}
+            {canCatalog && <Button size="sm" variant="secondary" icon={Trash2} onClick={() => setDeleting(true)}>Supprimer</Button>}
+          </SelectionBar>}
+          <Table className={editMode ? '[&_td]:!px-2 [&_th]:!px-2 [&_td]:!py-2' : undefined} head={[...(canSelect ? [<input key="all" type="checkbox" className="size-4 accent-primary align-middle" aria-label="Tout sélectionner"
             checked={list.length > 0 && list.every((p) => sel.has(p.id))}
-            onChange={(e) => setSel(e.target.checked ? new Set([...sel, ...list.map((p) => p.id)]) : new Set([...sel].filter((id) => !list.some((p) => p.id === id))))} />] : []), 'Produit', 'Catégorie', 'Prix', 'Stock vendable', 'Statut']}>
+            onChange={(e) => setSel(e.target.checked ? new Set([...sel, ...list.map((p) => p.id)]) : new Set([...sel].filter((id) => !list.some((p) => p.id === id))))} />] : []), 'Produit', ...(editMode ? ['Forme', 'Conditionnement'] : []), 'Catégorie', 'Prix', ...(editMode ? ['Péremption'] : []), 'Stock vendable', 'Statut']}>
             {list.map((p) => {
               const st = stock.get(p.id) ?? 0
               const c = s.categories.find((x) => x.id === p.categoryId)
               const def = (p.units.find((u) => u.isDefaultSaleUnit) ?? p.units[0]).unitType
               const tone = st <= 0 ? 'danger' : st <= p.threshold ? 'warning' : 'success'
               return (
-                <tr key={p.id} className="hover:bg-slate-50 cursor-pointer" onClick={() => nav(`/produits/${p.id}`)}>
-                  {canReset && <td className="pl-4 pr-0 py-3 w-8" onClick={(e) => e.stopPropagation()}>
+                <tr key={p.id} className={cx('hover:bg-slate-50', !editMode && 'cursor-pointer')} onClick={() => { if (!editMode) nav(`/produits/${p.id}`) }}>
+                  {canSelect && <td className="pl-4 pr-0 py-3 w-8" onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" className="size-4 accent-primary" aria-label={`Sélectionner ${productLabel(p)}`} checked={sel.has(p.id)} onChange={() => toggle(p.id)} /></td>}
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-3">
                       <span className="grid size-10 place-items-center rounded-xl text-white font-bold text-sm shrink-0" style={{ background: `linear-gradient(135deg, ${c?.color ?? '#16697A'}, #12344D)` }}>{p.name[0]}</span>
                       <div className="min-w-0">
-                        <p className="font-medium text-navy flex items-center gap-1.5">{productLabel(p)} {p.controlled && <Lock className="size-3.5 text-violet-500" />}</p>
-                        <p className="text-xs text-slate-500">{p.form} · {p.units.map((u) => `${unitTitle(p, u.unitType)}${u.factorToBaseUnit > 1 ? ' ×' + u.factorToBaseUnit : ''}`).join(' / ')}</p>
+                        <p className={cx('font-medium text-navy flex items-center gap-1.5', editMode && 'hover:underline cursor-pointer')} onClick={() => { if (editMode) nav(`/produits/${p.id}`) }}>{productLabel(p)} {p.controlled && <Lock className="size-3.5 text-violet-500" />}</p>
+                        {!editMode && <p className="text-xs text-slate-500">{p.form} · {p.units.map((u) => `${unitTitle(p, u.unitType)}${u.factorToBaseUnit > 1 ? ' ×' + u.factorToBaseUnit : ''}`).join(' / ')}</p>}
                       </div>
                     </div>
                   </td>
-                  <td className="px-4 py-3"><span className="inline-flex items-center gap-1.5 text-slate-600"><span className="size-2 rounded-full" style={{ background: c?.color }} />{c?.name}</span></td>
-                  <td className="px-4 py-3 tabular whitespace-nowrap">{p.salePriceBase > 0 ? <><span className="font-semibold text-navy">{money(unitPrice(p, def))}</span><span className="text-xs text-slate-400"> /{unitWord(p, def)}</span></> : <Badge tone="warning">Prix à définir</Badge>}</td>
-                  <td className="px-4 py-3 w-56">
+                  {editMode && <td className="px-4 py-3"><FormCell s={s} p={p} editable={canCatalog} /></td>}
+                  {editMode && <td className="px-4 py-3"><PackCell s={s} p={p} editable={canCatalog} onOther={() => setEditing(p)} onManage={() => setCatalog(true)} /></td>}
+                  <td className="px-4 py-3"><CategoryCell s={s} p={p} editable={editMode && can('catalog.edit')} /></td>
+                  <td className="px-4 py-3 tabular whitespace-nowrap">{editMode ? <PriceCell p={p} unit={def} editable={can('catalog.edit')} /> : p.salePriceBase > 0 ? <><span className="font-semibold text-navy">{money(unitPrice(p, def))}</span><span className="text-xs text-slate-400"> /{unitWord(p, def)}</span></> : <Badge tone="warning">Prix à définir</Badge>}</td>
+                  {editMode && <td className="px-4 py-3"><ExpiryCell s={s} p={p} editable={can('lot.edit') || can('stock.adjust')} pending={pendingExpiry[p.id] ?? ''}
+                    setPending={(v) => setPendingExpiry((x) => ({ ...x, [p.id]: v }))} onOpen={() => nav(`/produits/${p.id}`)} /></td>}
+                  <td className={cx('px-4 py-3', !editMode && 'w-56')}>
+                    {editMode && can('stock.adjust') ? <StockCell s={s} p={p} qty={st} editable pending={pendingExpiry[p.id] ?? ''} onOpen={() => nav(`/produits/${p.id}`)} /> : <>
                     <div className="flex justify-between text-xs mb-1"><span className="font-semibold text-navy tabular">{st} u.</span><span className="text-slate-400">{describeQty(p, st)}</span></div>
-                    <Progress value={(st / Math.max(1, p.threshold * 3)) * 100} tone={tone} />
+                    <Progress value={(st / Math.max(1, p.threshold * 3)) * 100} tone={tone} /></>}
                   </td>
                   <td className="px-4 py-3"><Badge tone={tone} dot>{st <= 0 ? 'Rupture' : st <= p.threshold ? 'Sous seuil' : 'En stock'}</Badge></td>
                 </tr>
@@ -136,9 +162,11 @@ export function Products() {
         else toast("Ce code n'est associé à aucun produit.", 'danger')
       }} />
       {resetting && <ResetStockModal target={resetting === 'all' ? { all: true } : { productIds: [...sel] }} onClose={() => setResetting(false)} onDone={() => { setResetting(false); setSel(new Set()) }} />}
+      {merging && <MergeProductsModal ids={[...sel]} onClose={() => setMerging(false)} onDone={() => { setMerging(false); setSel(new Set()) }} />}
+      {deleting && <DeleteProductsModal ids={[...sel]} onClose={() => setDeleting(false)} onDone={() => { setDeleting(false); setSel(new Set()) }} />}
       {catalog && <CatalogSettings onClose={() => setCatalog(false)} />}
       {importing && <TableImport kind="products" onClose={() => setImporting(false)} />}
-      {editing && <ProductForm product={editing === 'new' ? undefined : editing} initialBarcode={editing === 'new' ? newCode : undefined} onClose={() => setEditing(null)} onSaved={(id, again) => { if (!again) nav(`/produits/${id}`) }} />}
+      {editing && <ProductForm product={editing === 'new' ? undefined : editing} initialBarcode={editing === 'new' ? newCode : undefined} onClose={() => setEditing(null)} onSaved={(id, again) => { if (!again && !editMode) nav(`/produits/${id}`) }} />}
     </div>
   )
 }

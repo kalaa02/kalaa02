@@ -46,11 +46,12 @@ Les données de démonstration sont **fictives** et peuvent être réinitialisé
 ## Ajouter des produits et vendre
 
 - **Nouveau produit** : seul le nom est obligatoire. On choisit le conditionnement (boîte de plaquettes, boîte d'unités, ou une seule unité), le prix pour l'unité de son choix (les autres prix sont calculés), le code-barres (caméra ou douchette) et, si besoin, le **stock déjà en rayon** (quantité, péremption, prix d'achat). Changer le conditionnement d'un produit qui a du stock (ex. reçu « à la boîte », vendu ensuite à la plaquette) convertit le stock, les lots et l'historique.
+- **Modifier dans la liste** (page Produits) : sans ouvrir la fiche, on change la forme (avec « + Nouvelle forme… »), le conditionnement, la catégorie, le prix et l'unité de vente, la péremption et le stock vendable. Chaque case s'enregistre en la quittant ; un changement de stock crée un ajustement tracé.
+- **Fusionner / supprimer** : cocher deux produits saisis en double, puis « Fusionner » : le stock, les lots, les ventes, les factures et les codes-barres passent sur le produit gardé (quantités converties si le conditionnement diffère). « Supprimer » retire une fiche mal saisie qui n'a encore ni stock ni historique.
 - **À la caisse**, plusieurs façons d'ajouter un article :
   - recherche par nom, avec quantité et unité : « 2 plq paracétamol », « doliprane x3 ». Une faute de frappe propose les produits proches ;
   - douchette USB ou Bluetooth ;
   - caméra en **scan continu** (un article après l'autre), photo du code, ou code tapé à la main. Le lecteur du navigateur est utilisé s'il existe, sinon le lecteur ZXing embarqué (hors ligne, iPhone compris) ;
-  - **dictée** (« deux plaquettes de paracétamol ») ; cette option demande Internet ;
   - sans recherche, les produits les plus vendus s'affichent en premier.
 - **Code-barres inconnu** : le Responsable crée le produit avec ce code, ou associe le code à un produit existant.
 

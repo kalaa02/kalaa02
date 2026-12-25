@@ -228,7 +228,7 @@ function BackupTab() {
     const s = getState()
     const name = (id: string) => s.users.find((u) => u.id === id)?.displayName ?? ''
     const sections: [string, string[], (string | number)[][]][] = [
-      ['PRODUITS', ['Produit', 'Forme', 'Prix/u.', 'Seuil', 'Contrôlé'], s.products.map((p) => [productLabel(p), p.form, p.salePriceBase, p.threshold, p.controlled ? 'oui' : 'non'])],
+      ['PRODUITS', ['Produit', 'Forme', 'Prix/u.', 'Seuil', 'Contrôlé'], s.products.filter((p) => !p.deletedAt).map((p) => [productLabel(p), p.form, p.salePriceBase, p.threshold, p.controlled ? 'oui' : 'non'])],
       ['LOTS', ['Produit', 'Lot', 'Péremption', 'Coût/u.', 'Statut'], s.lots.map((l) => [productLabel(s.products.find((p) => p.id === l.productId)!), l.batchNumber ?? '', l.expiryDate, l.purchasePriceBase, l.status])],
       ['VENTES', ['N°', 'Date', 'Total', 'Vendeur'], s.sales.map((x) => [x.number, x.createdAt, x.total, name(x.createdBy)])],
       ['DÉPENSES', ['Date', 'Catégorie', 'Motif', 'Montant', 'Statut'], s.expenses.map((e) => [e.date, e.category, e.note, e.amount, e.status])],

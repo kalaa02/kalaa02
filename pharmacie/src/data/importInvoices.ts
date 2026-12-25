@@ -44,7 +44,7 @@ const keyOf = (name: string) => normalize(name).replace(/[^a-z0-9]+/g, ' ').trim
 
 export function findProductByName(s: AppState, name: string): Product | undefined {
   const k = keyOf(name)
-  return s.products.find((p) => keyOf(p.name) === k || p.aliases.some((a) => keyOf(a) === k))
+  return s.products.find((p) => !p.deletedAt && (keyOf(p.name) === k || p.aliases.some((a) => keyOf(a) === k)))
 }
 
 export interface ImportPlan {

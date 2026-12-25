@@ -71,3 +71,71 @@ describe('catégories, formes, conditionnements', () => {
     expect(() => S.saveCatalogLists(s, ctx, { packagings: [{ id: 'k2', name: 'X', kind: 'boxBlister', blisters: 2, perBlister: 0 }] })).toThrow()
   })
 })
+
+describe('modification rapide depuis la liste', () => {
+  it('catégorie : change, trace, refuse une catégorie inconnue ou un opérateur', () => {
+    const { s, ctx, p } = setup()
+    const other = S.saveCategory(s, ctx, { name: 'Catégorie test rapide', color: '#000' })
+    S.setProductCategory(s, ctx, p.id, other.id)
+    expect(s.products.find((x) => x.id === p.id)!.categoryId).toBe(other.id)
+    expect(s.auditLogs.some((a) => a.action === 'product.category')).toBe(true)
+    expect(() => S.setProductCategory(s, ctx, p.id, 'inconnue')).toThrow()
+    S.saveUser(s, ctx, { displayName: 'Op', email: 'op@t.cd', role: 'operator' })
+    const op = s.users.find((u) => u.email === 'op@t.cd')!
+    expect(() => S.setProductCategory(s, { ...ctx, actor: op }, p.id, s.categories[0].id)).toThrow()
+  })
+})
+
+describe('fusion et suppression de produits', () => {
+  const box = (n: number) => [{ unitType: 'box' as const, factorToBaseUnit: n, isDefaultSaleUnit: true }, { unitType: 'unit' as const, factorToBaseUnit: 1, isDefaultSaleUnit: false }]
+  it('fusionne stock, ventes, codes et noms ; le doublon disparaît', () => {
+    const { s, ctx, loc, p } = setup()
+    const dup = S.saveProduct(s, ctx, { name: 'Paracetamol 500', dosage: '', form: 'Comprimé', categoryId: s.categories[0].id, salePriceBase: 0, threshold: 0, controlled: false, barcodes: ['3400930000001'], aliases: [],
+      units: [{ unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: true }] })
+    S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 20, expiryDate: y(1), purchasePriceBase: 20, locationId: loc })
+    S.addOpeningStock(s, ctx, { productId: dup.id, quantityBase: 7, expiryDate: y(2), purchasePriceBase: 20, locationId: loc })
+    S.mergeProducts(s, ctx, p.id, dup.id)
+    expect(sellableQty(p.id, s.balances, s.lots, loc)).toBe(27)
+    expect(sellableQty(dup.id, s.balances, s.lots, loc)).toBe(0)
+    const kept = s.products.find((x) => x.id === p.id)!
+    expect(kept.barcodes).toContain('3400930000001')
+    expect(kept.aliases).toContain('Paracetamol 500')
+    const d = s.products.find((x) => x.id === dup.id)!
+    expect(d.deletedAt && d.mergedInto === p.id && !d.active && d.barcodes.length === 0).toBeTruthy()
+    expect(() => S.toggleProduct(s, ctx, dup.id)).toThrow()
+  })
+  it('convertit les quantités quand le doublon est compté à la boîte', () => {
+    const { s, ctx, loc, p } = setup() // p : boîte de 100 unités
+    const dup = S.saveProduct(s, ctx, { name: 'Para boîte', dosage: '', form: 'Comprimé', categoryId: s.categories[0].id, salePriceBase: 5000, threshold: 1, controlled: false, barcodes: [], aliases: [],
+      units: [{ unitType: 'box', factorToBaseUnit: 1, isDefaultSaleUnit: true }] })
+    S.addOpeningStock(s, ctx, { productId: dup.id, quantityBase: 2, expiryDate: y(1), purchasePriceBase: 3000, locationId: loc })
+    S.mergeProducts(s, ctx, p.id, dup.id)
+    expect(sellableQty(p.id, s.balances, s.lots, loc)).toBe(200)
+    expect(s.lots.find((l) => l.productId === p.id)!.purchasePriceBase).toBe(30)
+  })
+  it('refuse des conditionnements incompatibles', () => {
+    const { s, ctx } = setup()
+    const keep = S.saveProduct(s, ctx, { name: 'Gants', dosage: '', form: 'Article', categoryId: s.categories[0].id, salePriceBase: 0, threshold: 0, controlled: false, barcodes: [], aliases: [], units: box(10) })
+    const dup = S.saveProduct(s, ctx, { name: 'Gants plaquette', dosage: '', form: 'Article', categoryId: s.categories[0].id, salePriceBase: 0, threshold: 0, controlled: false, barcodes: [], aliases: [],
+      units: [{ unitType: 'blister', factorToBaseUnit: 1, isDefaultSaleUnit: true }] })
+    expect(() => S.mergeProducts(s, ctx, keep.id, dup.id)).toThrow(/incompatibles/)
+  })
+  it('supprime seulement une fiche jamais utilisée', () => {
+    const { s, ctx, loc, p } = setup()
+    const blank = S.saveProduct(s, ctx, { name: 'Erreur', dosage: '', form: 'Comprimé', categoryId: s.categories[0].id, salePriceBase: 0, threshold: 0, controlled: false, barcodes: [], aliases: [], units: box(10) })
+    S.deleteProduct(s, ctx, blank.id)
+    expect(s.products.find((x) => x.id === blank.id)!.deletedAt).toBeTruthy()
+    S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 5, expiryDate: y(1), purchasePriceBase: 20, locationId: loc })
+    expect(() => S.deleteProduct(s, ctx, p.id)).toThrow(/fusionnez/)
+  })
+  it('changer le conditionnement depuis la liste garde le prix par unité', () => {
+    const { s, ctx, loc, p } = setup() // base = unité, 50 FC/unité
+    S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 100, expiryDate: y(1), purchasePriceBase: 20, locationId: loc })
+    S.patchProduct(s, ctx, p.id, { units: box(100).map((u) => ({ ...u })) })
+    const kept = s.products.find((x) => x.id === p.id)!
+    expect(kept.salePriceBase).toBe(50)
+    S.patchProduct(s, ctx, p.id, { form: 'Gélule' })
+    expect(kept.form).toBe('Gélule')
+    expect(sellableQty(p.id, s.balances, s.lots, loc)).toBe(100)
+  })
+})

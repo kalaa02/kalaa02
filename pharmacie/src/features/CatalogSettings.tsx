@@ -45,7 +45,7 @@ export function CatalogSettings({ onClose, initialTab = 'categories' }: { onClos
 function CategoriesTab() {
   const s = useStore((x) => x)
   const cats = s.categories.filter((c) => !c.archived)
-  const count = (id: string) => s.products.filter((p) => p.categoryId === id).length
+  const count = (id: string) => s.products.filter((p) => !p.deletedAt && p.categoryId === id).length
   const [add, setAdd] = useState({ name: '', color: CATEGORY_COLORS[cats.length % CATEGORY_COLORS.length] })
   const [edit, setEdit] = useState<{ id: string; name: string; color: string } | null>(null)
   const [del, setDel] = useState<{ id: string; moveTo: string } | null>(null)
@@ -99,7 +99,7 @@ function FormsTab() {
   const s = useStore((x) => x)
   const initial = s.settings.forms ?? DEFAULT_FORMS
   const [rows, setRows] = useState(() => initial.map((name) => ({ from: name as string | null, name })))
-  const used = (name: string) => s.products.filter((p) => p.form === name).length
+  const used = (name: string) => s.products.filter((p) => !p.deletedAt && p.form === name).length
   const save = () => {
     const renameForms = Object.fromEntries(rows.filter((r) => r.from && r.from !== r.name.trim()).map((r) => [r.from!, r.name]))
     act((d, c) => saveCatalogLists(d, c, { forms: rows.map((r) => r.name), renameForms }), { success: 'Formes enregistrées.' })

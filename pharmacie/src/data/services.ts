@@ -4,7 +4,7 @@ import type {
   AppState, Category, Invoice, InvoiceLine, InventorySession, Lot, MovementType, PackagingPreset, Product, ProductUnit, Role, Sale, SaleItem,
   StockMovement, UnitType, User,
 } from '../domain/types'
-import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice } from '../domain/rules'
+import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice, unitWord } from '../domain/rules'
 import { uid } from '../domain/format'
 import { codeKey, findByCode, productCode } from '../domain/gs1'
 
@@ -116,7 +116,7 @@ export interface ProductInput {
 
 export function findDuplicates(s: AppState, name: string, barcodes: string[], excludeId?: string) {
   const keys = new Set(barcodes.filter((b) => b.trim()).map((b) => codeKey(productCode(b))))
-  return s.products.filter((p) => p.id !== excludeId && (
+  return s.products.filter((p) => p.id !== excludeId && !p.deletedAt && (
     similarity(`${p.name} ${p.dosage}`, name) > 0.82 || p.barcodes.some((b) => keys.has(codeKey(productCode(b))))))
 }
 
@@ -344,8 +344,80 @@ export function addBarcode(s: AppState, ctx: Ctx, productId: string, code: strin
 export function toggleProduct(s: AppState, ctx: Ctx, id: string) {
   authorize(s, ctx, 'catalog.edit')
   const p = getProduct(s, id)
+  if (p.deletedAt) throw new DomainError('VALIDATION_ERROR', 'Ce produit a été supprimé ou fusionné.')
   p.active = !p.active
   audit(s, ctx, p.active ? 'product.activate' : 'product.deactivate', 'product', id)
+}
+
+/** Un produit déjà utilisé (stock, ventes, factures, inventaires) ne peut pas être supprimé : le fusionner ou le désactiver. */
+export function productUsed(s: AppState, id: string): boolean {
+  return s.movements.some((m) => m.productId === id) || s.lots.some((l) => l.productId === id)
+    || s.sales.some((x) => x.items.some((it) => it.productId === id)) || s.invoices.some((x) => x.lines.some((l) => l.productId === id))
+    || s.inventories.some((x) => x.items.some((it) => it.productId === id))
+}
+
+/** Supprime une fiche produit mal saisie et jamais utilisée (gardée en « supprimée » pour la synchronisation). */
+export function deleteProduct(s: AppState, ctx: Ctx, id: string) {
+  authorize(s, ctx, 'catalog.edit')
+  const p = getProduct(s, id)
+  if (productUsed(s, id)) throw new DomainError('VALIDATION_ERROR', `« ${p.name} » a déjà du stock ou un historique : fusionnez-le avec le bon produit, ou désactivez-le.`)
+  p.deletedAt = ctx.now; p.active = false; p.barcodes = []; p.updatedAt = ctx.now
+  s.notifications = s.notifications.filter((n) => n.entityId !== id)
+  audit(s, ctx, 'product.delete', 'product', id, { name: p.name })
+}
+
+/**
+ * Fusionne un produit saisi en double dans le bon produit : lots, stock, ventes, factures, inventaires,
+ * historique des prix, codes-barres et noms passent sur le produit gardé. Les quantités sont converties
+ * si l'unité de base diffère (ex. doublon compté à la boîte, produit gardé compté à l'unité).
+ */
+export function mergeProducts(s: AppState, ctx: Ctx, keepId: string, dupId: string) {
+  authorize(s, ctx, 'catalog.edit')
+  if (keepId === dupId) throw new DomainError('VALIDATION_ERROR', 'Choisissez deux produits différents.')
+  const keep = getProduct(s, keepId), dup = getProduct(s, dupId)
+  if (keep.deletedAt || dup.deletedAt) throw new DomainError('VALIDATION_ERROR', 'Ce produit a déjà été supprimé ou fusionné.')
+  const dupBase = dup.units.find((u) => u.factorToBaseUnit === 1)?.unitType ?? dup.units[0].unitType
+  const k = keep.units.find((u) => u.unitType === dupBase)?.factorToBaseUnit
+  if (!k) throw new DomainError('VALIDATION_ERROR', `Conditionnements incompatibles : « ${dup.name} » se compte en ${unitWord(dup, dupBase, 2)}, que « ${keep.name} » n'a pas. Ajoutez cette unité au produit gardé, puis recommencez.`)
+  const q = (n: number) => n * k, pr = (n: number) => Math.round((n / k) * 10000) / 10000
+  for (const l of s.lots) if (l.productId === dupId) { l.productId = keepId; l.purchasePriceBase = pr(l.purchasePriceBase) }
+  for (const b of s.balances) if (b.productId === dupId) { b.productId = keepId; b.quantityBase = q(b.quantityBase) }
+  for (const m of s.movements) if (m.productId === dupId) { m.productId = keepId; m.quantityDeltaBase = q(m.quantityDeltaBase) }
+  for (const sale of s.sales) for (const it of sale.items) if (it.productId === dupId) {
+    it.productId = keepId; it.baseQty = q(it.baseQty); if (it.uncoveredBase) it.uncoveredBase = q(it.uncoveredBase)
+    for (const a of it.allocations) { a.quantityBase = q(a.quantityBase); a.purchasePriceSnapshot = pr(a.purchasePriceSnapshot) }
+  }
+  for (const r of s.customerReturns) if (r.productId === dupId) { r.productId = keepId; r.quantityBase = q(r.quantityBase) }
+  for (const inv of s.invoices) for (const l of inv.lines) if (l.productId === dupId) { l.productId = keepId; l.quantityBase = q(l.quantityBase); l.purchasePriceBase = pr(l.purchasePriceBase) }
+  for (const inv of s.inventories) for (const it of inv.items) if (it.productId === dupId) {
+    it.productId = keepId; it.theoreticalQty = q(it.theoreticalQty); if (it.countedQty != null) it.countedQty = q(it.countedQty)
+  }
+  for (const h of s.priceHistory) if (h.productId === dupId) { h.productId = keepId; h.newValue = pr(h.newValue); if (h.oldValue != null) h.oldValue = pr(h.oldValue) }
+  const names = [dup.name, `${dup.name} ${dup.dosage}`.trim(), ...dup.aliases].filter((n) => normalize(n) !== normalize(keep.name))
+  keep.aliases = [...new Set([...keep.aliases, ...names])]
+  keep.barcodes = [...new Set([...keep.barcodes, ...dup.barcodes])]
+  if (!(keep.salePriceBase > 0) && dup.salePriceBase > 0) keep.salePriceBase = pr(dup.salePriceBase)
+  keep.threshold = Math.max(keep.threshold, Math.round(dup.threshold * k))
+  keep.controlled = keep.controlled || dup.controlled
+  keep.updatedAt = ctx.now
+  dup.deletedAt = ctx.now; dup.mergedInto = keepId; dup.active = false; dup.barcodes = []; dup.updatedAt = ctx.now
+  s.notifications = s.notifications.filter((n) => n.entityId !== dupId)
+  audit(s, ctx, 'product.merge', 'product', keepId, { kept: keep.name, merged: dup.name, mergedId: dupId, factor: k }, keep.controlled)
+}
+
+/** Modifie quelques champs d'un produit (forme, conditionnement…) en gardant le reste de la fiche. */
+export function patchProduct(s: AppState, ctx: Ctx, id: string, patch: Partial<ProductInput>) {
+  const p = getProduct(s, id)
+  const { name, dosage, form, unitName, categoryId, controlled, barcodes, aliases, units } = p
+  let { salePriceBase, threshold } = p
+  // Unité de base changée : saveProduct convertit le stock ; le prix et le seuil suivent la même conversion.
+  if (patch.units) {
+    const used = s.balances.some((b) => b.productId === id && b.quantityBase !== 0) || s.movements.some((m) => m.productId === id)
+      || s.sales.some((x) => x.items.some((it) => it.productId === id))
+    const k = rescaleFactor(p.units, patch.units, used)
+    if (k !== 1) { salePriceBase = Math.round((salePriceBase / k) * 10000) / 10000; threshold *= k }
+  }
+  return saveProduct(s, ctx, { name, dosage, form, unitName, categoryId, salePriceBase, threshold, controlled, barcodes, aliases, units, ...patch }, id)
 }
 
 // ---------- Ventes ----------
@@ -1024,6 +1096,19 @@ export const MOVEMENT_LABEL: MovementLabel = {
 }
 
 /** Saisie du prix de vente (ex. produits créés par import, prix « à fournir »). */
+/** Change seulement la catégorie d'un produit (modification rapide depuis la liste). */
+export function setProductCategory(s: AppState, ctx: Ctx, productId: string, categoryId: string) {
+  authorize(s, ctx, 'catalog.edit')
+  const p = getProduct(s, productId)
+  const c = s.categories.find((x) => x.id === categoryId && !x.archived)
+  if (!c) throw new DomainError('NOT_FOUND', 'Catégorie introuvable.')
+  if (p.categoryId === categoryId) return
+  const before = p.categoryId
+  p.categoryId = categoryId
+  p.updatedAt = ctx.now
+  audit(s, ctx, 'product.category', 'product', productId, { name: p.name, before, after: categoryId })
+}
+
 export function setSalePrice(s: AppState, ctx: Ctx, productId: string, price: number) {
   authorize(s, ctx, 'catalog.edit')
   if (!(price > 0)) throw new DomainError('VALIDATION_ERROR', 'Le prix de vente doit être positif.')
