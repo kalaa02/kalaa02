@@ -24,7 +24,7 @@ const NAV: Group[] = [
     { to: '/produits', label: 'Produits' }, { to: '/stock', label: 'Stock & lots' }, { to: '/inventaires', label: 'Inventaires' }] },
   { label: 'Achats & fournisseurs', short: 'Achats', icon: Truck, subs: [
     { to: '/achats', label: 'Factures & fournisseurs' }, { to: '/reappro', label: 'Réapprovisionnement' }] },
-  { label: 'Rapports', short: 'Rapports', icon: BarChart3, subs: [{ to: '/rapports', label: 'Rapports', cap: 'reports.view' }] },
+  { label: 'Rapports', short: 'Rapports', icon: BarChart3, subs: [{ to: '/rapports', label: 'Rapports' }] },
   { label: 'Équipe & réglages', short: 'Équipe', icon: Settings, subs: [
     { to: '/presence', label: 'Présence' }, { to: '/admin', label: 'Administration', cap: 'users.manage' }] },
 ]

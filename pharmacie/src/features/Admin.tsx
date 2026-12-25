@@ -176,7 +176,7 @@ function SettingsTab() {
         </div>
         {toggle("blindCount", "Comptage aveugle par défaut", "Masque les quantités théoriques pendant l'inventaire")}
         {toggle("operatorCanValidateInvoice", "Les opérateurs peuvent valider les factures", "Sinon, validation responsable uniquement")}
-        {toggle("operatorCanSeeReports", "Les opérateurs voient les rapports", "Accès aux rapports complets")}
+        {toggle("operatorCanSeeReports", "Les opérateurs voient le chiffre d’affaires", "Chiffre d’affaires, marges et bénéfices dans les rapports et le tableau de bord. Les rapports du travail journalier restent ouverts à tous.")}
       </Card>
       <div className="lg:col-span-2 flex justify-end"><Button onClick={() => act((d, c) => updateSettings(d, c, f), { success: 'Paramètres enregistrés.' })}>Enregistrer les paramètres</Button></div>
     </div>

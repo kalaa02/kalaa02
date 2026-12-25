@@ -18,7 +18,7 @@ import { Attendance, Notifications } from './features/Misc'
 import { Admin } from './features/Admin'
 import { Journal } from './features/Journal'
 
-function Guard({ cap, children }: { cap: 'reports.view' | 'users.manage'; children: React.ReactNode }) {
+function Guard({ cap, children }: { cap: 'users.manage'; children: React.ReactNode }) {
   const can = useCan()
   return can(cap) ? <>{children}</> : <Navigate to="/" replace />
 }
@@ -45,7 +45,7 @@ export default function App() {
           <Route path="reappro" element={<Restock />} />
           <Route path="notifications" element={<Notifications />} />
           <Route path="presence" element={<Attendance />} />
-          <Route path="rapports" element={<Guard cap="reports.view"><Reports /></Guard>} />
+          <Route path="rapports" element={<Reports />} />
           <Route path="admin" element={<Guard cap="users.manage"><Admin /></Guard>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
