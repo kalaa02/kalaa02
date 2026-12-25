@@ -34,6 +34,12 @@ export interface Product {
   dosage: string
   form: string
   categoryId: string
+  /** principe actif (DCI), ex. « Amoxicilline » */
+  activeIngredient?: string
+  /** dépôt de provenance : fournisseur habituel */
+  supplierId?: string
+  /** petite photo de la boîte (JPEG réduit, data URL) */
+  photo?: string
   /** Prix de vente par unité canonique, en CDF */
   salePriceBase: number
   /** prix au rabais facultatif (par unité de base) : le vendeur choisit à la caisse le prix normal ou ce prix */

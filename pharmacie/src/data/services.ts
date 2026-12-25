@@ -4,7 +4,7 @@ import type {
   AppNotification, AppState, Category, Invoice, InvoiceLine, InventorySession, Lot, MovementType, PackagingPreset, Product, ProductUnit, Role, Sale, SaleItem,
   StockMovement, Supplier, UnitType, User,
 } from '../domain/types'
-import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice, unitWord, linePrice, SUPPLIER_PAYMENT_CATEGORY } from '../domain/rules'
+import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice, unitWord, linePrice, SUPPLIER_PAYMENT_CATEGORY, CITY_PURCHASE_CATEGORY, CITY_PURCHASE_METHOD } from '../domain/rules'
 import { uid } from '../domain/format'
 import { codeKey, findByCode, productCode } from '../domain/gs1'
 
@@ -113,6 +113,7 @@ function guardOp(s: AppState, operationId: string) {
 export interface ProductInput {
   name: string; dosage: string; form: string; categoryId: string; salePriceBase: number; threshold: number
   controlled: boolean; barcodes: string[]; aliases: string[]; unitName?: string
+  activeIngredient?: string; supplierId?: string; photo?: string
   units: { unitType: UnitType; factorToBaseUnit: number; isDefaultSaleUnit: boolean }[]
 }
 
@@ -903,6 +904,8 @@ export function registerPayment(s: AppState, ctx: Ctx, invoiceId: string, amount
 function paySupplier(s: AppState, ctx: Ctx, inv: Invoice, amount: number, method: string) {
   const payId = uid('pay_')
   inv.payments.push({ id: payId, amount, paidAt: ctx.now, method, createdBy: ctx.actor.id })
+  // Payée avec l'argent d'une sortie « Achat ville » : la dépense existe déjà, pas de deuxième dépense.
+  if (method === CITY_PURCHASE_METHOD) return
   const sup = s.suppliers.find((x) => x.id === inv.supplierId)
   s.expenses.unshift({
     id: uid('exp_'), category: SUPPLIER_PAYMENT_CATEGORY, amount, date: dayOf(ctx.now), note: `${sup?.name ?? 'Fournisseur'} · facture ${inv.invoiceNumber || '—'}`,
@@ -928,6 +931,27 @@ export function paySupplierAccount(s: AppState, ctx: Ctx, supplierId: string, am
     left -= part
   }
   audit(s, ctx, 'supplier_payment.create', 'supplier', supplierId, { amount, method })
+}
+
+export interface CityPurchaseDay { date: string; outflows: number; outCount: number; invoices: number; invoiceList: { id: string; number: string; supplierId: string; amount: number; status: string }[]; others: number; diff: number }
+
+/**
+ * Achat ville : pour chaque jour, total des sorties « Achat ville » comparé au total des factures de ce jour
+ * payées par Achat ville. Écart = factures − sorties (négatif : argent sorti sans facture ; positif : factures au-delà de la sortie).
+ * « others » : autres factures non payées du même jour (peut-être à marquer « Achat ville »).
+ */
+export function cityPurchaseReport(s: AppState, month: string): CityPurchaseDay[] {
+  const days = new Map<string, CityPurchaseDay>()
+  const day = (d: string) => { let x = days.get(d); if (!x) { x = { date: d, outflows: 0, outCount: 0, invoices: 0, invoiceList: [], others: 0, diff: 0 }; days.set(d, x) } return x }
+  for (const e of s.expenses) if (e.status === 'active' && e.category === CITY_PURCHASE_CATEGORY && e.date.startsWith(month)) { const x = day(e.date); x.outflows += e.amount; x.outCount++ }
+  for (const inv of s.invoices) {
+    if (!inv.invoiceDate.startsWith(month)) continue
+    const city = inv.status === 'validated' ? inv.payments.filter((p) => p.method === CITY_PURCHASE_METHOD).reduce((a, p) => a + p.amount, 0)
+      : inv.paidMethod === CITY_PURCHASE_METHOD ? inv.total : 0
+    if (city > 0) { const x = day(inv.invoiceDate); x.invoices += city; x.invoiceList.push({ id: inv.id, number: inv.invoiceNumber, supplierId: inv.supplierId, amount: city, status: inv.status }) }
+    else if (inv.status === 'draft' || invoiceBalance(inv) > 0) { if (days.has(inv.invoiceDate) || s.expenses.some((e) => e.status === 'active' && e.category === CITY_PURCHASE_CATEGORY && e.date === inv.invoiceDate)) day(inv.invoiceDate).others += inv.total }
+  }
+  return [...days.values()].map((x) => ({ ...x, diff: Math.round((x.invoices - x.outflows) * 100) / 100 })).sort((a, b) => b.date.localeCompare(a.date))
 }
 
 /** Total payé à chaque fournisseur, par mois (AAAA-MM). */

@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
-import { CheckCircle2, ClipboardPaste, Download, FileSpreadsheet, TriangleAlert, Upload, XCircle } from 'lucide-react'
+import { CheckCircle2, ClipboardPaste, Download, Info, FileSpreadsheet, TriangleAlert, Upload, XCircle } from 'lucide-react'
 import { Badge, Button, Field, Modal, Select, Tabs, Textarea, cx } from '../components/ui'
 import { act, toast, useStore } from '../data/store'
 import { useCan } from '../data/selectors'
-import { KINDS, TEMPLATES, applyImport, autoMap, buildPreview, cellText, findHeaderRow, guessKind, type Cell, type ImportResult, type Mapping, type TableKind } from '../data/tableImport'
+import { FORMAT_RULES, KINDS, TEMPLATES, applyImport, autoMap, buildPreview, cellText, findHeaderRow, guessKind, invoiceChecks, type Cell, type ImportResult, type Mapping, type PreviewRow, type TableKind } from '../data/tableImport'
 import { downloadTemplate, parseDelimited, readTableFile, type Sheet } from '../utils/sheet'
 import { money } from '../domain/format'
 import { UNIT_LABEL } from '../domain/rules'
@@ -31,6 +31,8 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
   const [autoValidate, setAutoValidate] = useState(false)
   const [result, setResult] = useState<ImportResult | null>(null)
   const [filter, setFilter] = useState<'all' | 'problems'>('all')
+  const [allSheets, setAllSheets] = useState(false)
+  const [showRules, setShowRules] = useState(false)
 
   const rows: Cell[][] = useMemo(() => sheets?.[sheetIdx]?.rows ?? [], [sheets, sheetIdx])
   const def = KINDS[kind]
@@ -65,8 +67,22 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
   const colName = (c: number) => cellText(headers[c]) || `Colonne ${String.fromCharCode(65 + (c % 26))}`
   const missing = def.fields.filter((f) => f.required && map[f.key] === undefined)
 
-  const preview = useMemo(() => (sheets && !missing.length ? buildPreview(s, kind, rows, headerRow, map, { locationId, overrides, excluded }) : []),
-    [s, kind, rows, headerRow, map, locationId, overrides, excluded, sheets, missing.length])
+  // Feuilles qui ressemblent au même type de tableau (pour « Toutes les feuilles »)
+  const sameSheets = useMemo(() => (sheets ?? []).map((sh, i) => ({ sh, i, h: findHeaderRow(sh.rows, kind) })).filter(({ sh, h }) => guessKind(sh.rows[h] ?? [], kind) === kind), [sheets, kind])
+  const multi = allSheets && sameSheets.length > 1
+  const preview = useMemo((): PreviewRow[] => {
+    if (!sheets || missing.length) return []
+    if (!multi) return buildPreview(s, kind, rows, headerRow, map, { locationId, overrides, excluded })
+    // chaque feuille garde ses propres colonnes ; numéros de ligne décalés pour rester uniques (feuille n → n × 100 000)
+    return sameSheets.flatMap(({ sh, i, h }) => {
+      const off = i * 100000
+      const ov = Object.fromEntries(Object.entries(overrides).filter(([k]) => Math.floor(Number(k) / 100000) === i).map(([k, v]) => [Number(k) - off, v]))
+      const ex = new Set([...excluded].filter((l) => Math.floor(l / 100000) === i).map((l) => l - off))
+      return buildPreview(s, kind, sh.rows, h, i === sheetIdx ? map : autoMap(sh.rows[h] ?? [], kind), { locationId, overrides: ov, excluded: ex })
+        .map((r) => ({ ...r, line: r.line + off, sheet: sh.name }))
+    })
+  }, [s, kind, rows, headerRow, map, locationId, overrides, excluded, sheets, missing.length, multi, sameSheets, sheetIdx])
+  const checks = useMemo(() => (kind === 'invoices' ? invoiceChecks(preview) : []), [kind, preview])
   const counts = { ok: preview.filter((r) => r.status === 'ok').length, warn: preview.filter((r) => r.status === 'warn').length, error: preview.filter((r) => r.status === 'error').length }
   const selected = preview.filter((r) => r.include && r.status !== 'error')
   const totalAmount = selected.reduce((a, r) => a + (r.amount ?? 0), 0)
@@ -101,7 +117,7 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
           <p className="mb-2 text-sm font-medium text-slate-700">Que contient le tableau ?</p>
           <Tabs value={kind} onChange={setKind} items={allowed.map((k) => ({ value: k, label: KINDS[k].label }))} />
           <p className="mt-2 text-sm text-slate-500">{def.text}</p>
-          <p className="mt-1 text-xs text-slate-500">Colonnes reconnues : {def.fields.map((f) => <span key={f.key} className={cx(f.required && 'font-semibold text-slate-700')}>{f.label}{f.required ? '*' : ''}</span>).reduce<React.ReactNode[]>((a, x, i) => (i ? [...a, ', ', x] : [x]), [])}. Les noms de colonnes peuvent être différents : vous pourrez les associer à l'étape suivante.</p>
+          <Rules kind={kind} />
           <Button size="sm" variant="secondary" icon={Download} className="mt-3" onClick={() => downloadTemplate(`modele-${kind}.xlsx`, TEMPLATES[kind].headers, TEMPLATES[kind].rows)}>Télécharger un modèle Excel</Button>
         </div>
         <label className={cx('flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-200 py-8 cursor-pointer hover:border-primary hover:bg-primary-50/30 transition', busy && 'opacity-60')}>
@@ -129,7 +145,8 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
       <div className="space-y-5">
         <div className="flex flex-wrap gap-3 items-end">
           <Field label="Type de tableau" className="w-56"><Select value={kind} onChange={(e) => { const k = e.target.value as TableKind; setKind(k); remap(rows, k) }}>{allowed.map((k) => <option key={k} value={k}>{KINDS[k].label}</option>)}</Select></Field>
-          {sheets.length > 1 && <Field label="Feuille" className="w-48"><Select value={sheetIdx} onChange={(e) => { const i = Number(e.target.value); setSheetIdx(i); remap(sheets[i].rows, kind) }}>{sheets.map((sh, i) => <option key={i} value={i}>{sh.name}</option>)}</Select></Field>}
+          {sameSheets.length > 1 && <label className="flex h-10 items-center gap-2 rounded-xl px-3 text-sm ring-1 ring-slate-200"><input type="checkbox" checked={allSheets} onChange={(e) => setAllSheets(e.target.checked)} className="accent-primary" /> Toutes les feuilles ({sameSheets.length})</label>}
+          {sheets.length > 1 && !multi && <Field label="Feuille" className="w-48"><Select value={sheetIdx} onChange={(e) => { const i = Number(e.target.value); setSheetIdx(i); remap(sheets[i].rows, kind) }}>{sheets.map((sh, i) => <option key={i} value={i}>{sh.name}</option>)}</Select></Field>}
           <Field label="Ligne des titres" className="w-36"><Select value={headerRow} onChange={(e) => { const h = Number(e.target.value); setHeaderRow(h); setMap(autoMap(rows[h] ?? [], kind)) }}>{rows.slice(0, 15).map((_, i) => <option key={i} value={i}>Ligne {i + 1}</option>)}</Select></Field>
           {(kind === 'sales' || kind === 'products' || kind === 'invoices') && s.locations.filter((l) => l.active).length > 1 && (
             <Field label={kind === 'sales' ? 'Stock sorti de' : 'Stock entré dans'} className="w-48"><Select value={locationId} onChange={(e) => setLocationId(e.target.value)}>{s.locations.filter((l) => l.active).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</Select></Field>
@@ -137,7 +154,11 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
         </div>
 
         <div>
-          <p className="mb-2 text-sm font-medium text-slate-700">Colonnes</p>
+          <button type="button" onClick={() => setShowRules(!showRules)} className="flex items-center gap-1.5 text-sm font-medium text-primary"><Info className="size-4" /> {showRules ? 'Masquer' : 'Voir'} le format attendu du fichier</button>
+          {showRules && <Rules kind={kind} />}
+        </div>
+        <div>
+          <p className="mb-2 text-sm font-medium text-slate-700">Colonnes{multi ? ` (feuille « ${sheets[sheetIdx].name} » ; les autres feuilles sont associées automatiquement)` : ''}</p>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
             {def.fields.map((f) => (
               <Field key={f.key} label={<span className={cx(f.required && map[f.key] === undefined && 'text-danger')}>{f.label}{f.required ? ' *' : ''}</span>}>
@@ -156,6 +177,30 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
             <input type="checkbox" checked={autoValidate} onChange={(e) => setAutoValidate(e.target.checked)} className="mt-0.5 accent-primary" />
             <span><b>Valider directement les factures complètes</b> (toutes les lignes ont une date de péremption) : le stock est mis à jour tout de suite. Sinon, les factures restent en brouillon à vérifier.</span>
           </label>
+        )}
+
+        {checks.length > 0 && (
+          <div>
+            <p className="mb-2 text-sm font-medium text-slate-700">{checks.length} facture(s) dans le fichier · contrôle des totaux</p>
+            <div className="overflow-x-auto rounded-xl ring-1 ring-slate-200">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 text-slate-500"><tr>{['Fournisseur', 'N°', 'Date', 'Lignes', 'Total lignes', 'Remise', 'TVA', 'Total calculé', 'Total écrit', 'Écart'].map((h) => <th key={h} className="px-2 py-2 text-left font-medium whitespace-nowrap">{h}</th>)}</tr></thead>
+                <tbody className="divide-y divide-slate-100">
+                  {checks.map((c) => (
+                    <tr key={c.key} className={cx(c.declared > 0 && Math.abs(c.diff) > 1 && 'bg-red-50/50')}>
+                      <td className="px-2 py-1.5 font-medium text-navy">{c.supplier}</td><td className="px-2 py-1.5">{c.number}</td>
+                      <td className="px-2 py-1.5 tabular">{c.date.split('-').reverse().join('/')}</td><td className="px-2 py-1.5 tabular">{c.lines}</td>
+                      <td className="px-2 py-1.5 tabular">{money(c.gross)}</td><td className="px-2 py-1.5 tabular">{c.discount ? `− ${money(c.discount)}` : '—'}</td>
+                      <td className="px-2 py-1.5 tabular">{c.vatPct ? `${c.vatPct} %` : '—'}</td><td className="px-2 py-1.5 tabular font-semibold">{money(c.total)}</td>
+                      <td className="px-2 py-1.5 tabular">{c.declared ? money(c.declared) : '—'}</td>
+                      <td className="px-2 py-1.5 tabular font-semibold">{!c.declared ? <span className="text-slate-400">non écrit</span> : Math.abs(c.diff) <= 1 ? <span className="text-success">OK</span> : <span className="text-danger">{c.diff > 0 ? '+' : ''}{money(c.diff)}</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {checks.some((c) => c.declared && Math.abs(c.diff) > 1) && <p className="mt-1 text-xs text-danger">Écart entre le total écrit et le calcul : la facture sera importée en brouillon, à corriger avant validation.</p>}
+          </div>
         )}
 
         {!missing.length && (
@@ -183,7 +228,7 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
                     <tr key={r.line} className={cx(!r.include && 'opacity-50', r.status === 'error' && 'bg-red-50/40', r.status === 'warn' && 'bg-amber-50/40')}>
                       <td className="px-2 py-1.5"><input type="checkbox" checked={r.include} disabled={r.status === 'error'} className="accent-primary" aria-label="Importer cette ligne"
                         onChange={() => setExcluded((x) => { const n = new Set(x); if (n.has(r.line)) n.delete(r.line); else n.add(r.line); return n })} /></td>
-                      <td className="px-2 py-1.5 text-slate-400 tabular">{r.line}</td>
+                      <td className="px-2 py-1.5 text-slate-400 tabular whitespace-nowrap">{r.sheet ? <span className="text-slate-500">{r.sheet} · </span> : null}{r.line % 100000}</td>
                       {kind === 'products' && <>
                         <td className="px-2 py-1.5 font-medium text-navy">{cellText(r.v.name)} <span className="text-slate-400 font-normal">{cellText(r.v.dosage)}</span>{r.isNew ? <Badge tone="primary" className="ml-1">nouveau</Badge> : <Badge className="ml-1">mise à jour</Badge>}</td>
                         <td className="px-2 py-1.5 text-right tabular">{r.unitPrice ? money(r.unitPrice) : '—'}{cellText(r.v.saleUnit) && <span className="text-slate-400"> /{cellText(r.v.saleUnit)}</span>}</td>
@@ -228,5 +273,18 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
         )}
       </div>
     </Modal>
+  )
+}
+
+/** Modalités du fichier : colonnes attendues (obligatoires en gras) et règles de saisie. */
+function Rules({ kind }: { kind: TableKind }) {
+  const def = KINDS[kind]
+  return (
+    <div className="mt-3 rounded-xl bg-slate-50 p-3 text-xs text-slate-600 ring-1 ring-slate-200">
+      <p className="font-semibold text-navy">Format du fichier à importer</p>
+      <p className="mt-1">Première ligne : les titres des colonnes, puis une ligne par élément. Colonnes : {def.fields.map((f, i) => <span key={f.key}>{i ? ' · ' : ''}<span className={cx(f.required ? 'font-semibold text-slate-800' : '')}>{f.label}{f.required ? ' *' : ''}</span>{f.hint ? <span className="text-slate-400"> ({f.hint})</span> : null}</span>)}</p>
+      <ul className="mt-2 list-disc space-y-0.5 pl-4">{FORMAT_RULES[kind].map((r) => <li key={r}>{r}</li>)}</ul>
+      <p className="mt-2 text-slate-500">* obligatoire. Les titres peuvent être un peu différents (ex. « Qté », « PU ») : vous pourrez associer les colonnes à l'étape suivante. Fichiers acceptés : .xlsx, .xls, .ods, .csv.</p>
+    </div>
   )
 }

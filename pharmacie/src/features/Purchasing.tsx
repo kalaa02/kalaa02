@@ -4,7 +4,7 @@ import { TableImport } from './TableImport'
 import { ArrowLeft, Banknote, CalendarClock, Camera, Check, Pencil, Split, FileSpreadsheet, FileText, FileUp, Phone, Plus, Sparkles, Trash2, Truck, Wand2, AlertTriangle, Mail, MapPin, StickyNote } from 'lucide-react'
 import { Badge, Button, Card, CardHeader, Empty, Field, Input, Modal, PageHeader, Progress, Select, Table, Tabs, cx } from '../components/ui'
 import { act, useStore } from '../data/store'
-import { addBarcode, editValidatedInvoice, invoiceBalance, invoiceGross, invoicePaid, invoicePayStatus, paySupplierAccount, registerPayment, saveInvoiceDraft, saveSupplier, supplierPaymentsByMonth, setSalePrice, validateInvoice, type Ctx, type InvoiceDraft } from '../data/services'
+import { addBarcode, editValidatedInvoice, invoiceBalance, invoiceGross, invoicePaid, invoicePayStatus, cityPurchaseReport, paySupplierAccount, registerPayment, saveInvoiceDraft, saveSupplier, supplierPaymentsByMonth, setSalePrice, validateInvoice, type Ctx, type InvoiceDraft } from '../data/services'
 import { ProductForm } from './ProductForm'
 import { CameraScanner } from '../components/CameraScanner'
 import { findByCode, parseGs1 } from '../domain/gs1'
@@ -13,7 +13,7 @@ import { LotInfoModal } from './ProductDetail'
 import { findProductByName } from '../data/importInvoices'
 import { ImportModal, ReaderModal, type DetectedInvoice } from './InvoiceReader'
 import { productLabel, useCan } from '../data/selectors'
-import { describeQty, factorOf, similarity, todayISO, unitTitle } from '../domain/rules'
+import { CITY_PURCHASE_METHOD, describeQty, factorOf, similarity, todayISO, unitTitle } from '../domain/rules'
 import { dateFr, money, uid } from '../domain/format'
 import type { AppState, Invoice, Supplier, UnitType } from '../domain/types'
 
@@ -24,7 +24,10 @@ export function Purchasing() {
   const can = useCan()
   const nav = useNavigate()
   const [params] = useSearchParams()
-  const [tab, setTab] = useState<'factures' | 'fournisseurs' | 'dettes' | 'paiements'>(params.get('fournisseur') ? 'fournisseurs' : params.get('onglet') === 'paiements' ? 'paiements' : 'factures')
+  const [tab, setTab] = useState<'factures' | 'fournisseurs' | 'dettes' | 'paiements' | 'ville'>(params.get('fournisseur') ? 'fournisseurs' : (['paiements', 'ville'] as const).find((x) => x === params.get('onglet')) ?? 'factures')
+  const [cityMonth, setCityMonth] = useState(todayISO().slice(0, 7))
+  const city = useMemo(() => cityPurchaseReport(s, cityMonth), [s, cityMonth])
+  const cityGaps = city.filter((d) => Math.abs(d.diff) > 1).length
   const [editSup, setEditSup] = useState<Supplier | null>(null)
   const [paying, setPaying] = useState<Supplier | null>(null)
   const paid = useMemo(() => supplierPaymentsByMonth(s), [s])
@@ -57,7 +60,7 @@ export function Purchasing() {
       </div>
       <Card>
         <div className="p-4 border-b border-slate-100">
-          <Tabs value={tab} onChange={setTab} items={[{ value: 'factures', label: 'Factures', count: s.invoices.length }, { value: 'fournisseurs', label: 'Fournisseurs', count: s.suppliers.length }, { value: 'dettes', label: 'Dettes', count: debts.length }, { value: 'paiements', label: 'Payé par mois' }]} />
+          <Tabs value={tab} onChange={setTab} items={[{ value: 'factures', label: 'Factures', count: s.invoices.length }, { value: 'fournisseurs', label: 'Fournisseurs', count: s.suppliers.length }, { value: 'dettes', label: 'Dettes', count: debts.length }, { value: 'paiements', label: 'Payé par mois' }, { value: 'ville', label: 'Achat ville', count: cityGaps || undefined }]} />
         </div>
         {(tab === 'factures' || tab === 'dettes') && ((tab === 'dettes' ? debts : s.invoices).length === 0 ? <Empty icon={FileText} title="Aucune facture" /> : (
           <Table head={['N° facture', 'Fournisseur', 'Date', 'Lignes', 'Total', 'Réglé', 'Statut']}>
@@ -105,6 +108,49 @@ export function Purchasing() {
                 </div>
               )
             })}
+          </div>
+        )}
+        {tab === 'ville' && (
+          <div>
+            <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+              <Input type="month" value={cityMonth} onChange={(e) => setCityMonth(e.target.value)} className="!w-44" aria-label="Mois" />
+              <p className="flex-1 min-w-60 text-xs text-slate-500">Chaque jour : argent sorti en « Achat ville » (Dépenses) comparé aux factures du même jour marquées « Payée par Achat ville ». Écart négatif = argent sorti sans facture ; positif = factures au-delà de la sortie.</p>
+            </div>
+            {city.length === 0 ? <Empty icon={Banknote} title="Aucune sortie Achat ville ce mois" text="Enregistrez la sortie dans Dépenses (catégorie « Achat ville »), puis la facture avec « Payée par Achat ville »." /> : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[760px] text-sm">
+                  <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500"><tr>
+                    {['Date', 'Sorties Achat ville', 'Factures Achat ville', 'Écart', 'Contrôle'].map((h, i) => <th key={h} className={cx('px-4 py-2.5 font-medium', i > 0 && i < 4 ? 'text-right' : 'text-left')}>{h}</th>)}
+                  </tr></thead>
+                  <tbody>
+                    {city.map((d) => {
+                      const ok = Math.abs(d.diff) <= 1
+                      return (
+                        <tr key={d.date} className={cx('border-t border-slate-100 align-top', !ok && 'bg-red-50/40')}>
+                          <td className="px-4 py-2.5 whitespace-nowrap font-medium text-navy">{dateFr(d.date)}</td>
+                          <td className="px-4 py-2.5 text-right tabular">{d.outCount ? <>{money(d.outflows)}<span className="block text-xs text-slate-400">{d.outCount} sortie(s)</span></> : <span className="text-slate-300">—</span>}</td>
+                          <td className="px-4 py-2.5 text-right tabular">{d.invoiceList.length ? <>{money(d.invoices)}{d.invoiceList.map((i) => <Link key={i.id} to={`/achats/${i.id}`} className="block text-xs text-primary hover:underline">{supName(i.supplierId)} · {i.number || '—'}{i.status === 'draft' ? ' (brouillon)' : ''}</Link>)}</> : <span className="text-slate-300">—</span>}</td>
+                          <td className={cx('px-4 py-2.5 text-right tabular font-semibold', ok ? 'text-success' : 'text-danger')}>{ok ? 'OK' : `${d.diff > 0 ? '+' : ''}${money(d.diff)}`}</td>
+                          <td className="px-4 py-2.5 text-xs">{ok ? <span className="text-success">Factures = sorties</span>
+                            : d.outflows > 0 && !d.invoices ? <span className="text-danger">Argent sorti, aucune facture reçue</span>
+                            : d.outflows === 0 ? <span className="text-danger">Facture sans sortie Achat ville</span>
+                            : d.diff < 0 ? <span className="text-danger">Il manque {money(-d.diff)} de factures (ou la monnaie à rendre)</span>
+                            : <span className="text-danger">Factures supérieures de {money(d.diff)} à la sortie</span>}
+                            {d.others > 0 && !ok && <span className="block text-amber-700">Autre(s) facture(s) non payée(s) ce jour : {money(d.others)}. Si elle(s) vien(nen)t de l'Achat ville, payez-la avec le mode « Achat ville ».</span>}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                  <tfoot><tr className="border-t-2 border-slate-200 bg-slate-50 font-semibold text-navy">
+                    <td className="px-4 py-2.5">Total du mois</td>
+                    <td className="px-4 py-2.5 text-right tabular">{money(city.reduce((a, d) => a + d.outflows, 0))}</td>
+                    <td className="px-4 py-2.5 text-right tabular">{money(city.reduce((a, d) => a + d.invoices, 0))}</td>
+                    <td className="px-4 py-2.5 text-right tabular">{money(city.reduce((a, d) => a + d.diff, 0))}</td>
+                    <td className="px-4 py-2.5 text-xs font-normal text-slate-500">{cityGaps ? `${cityGaps} jour(s) avec écart` : 'Aucun écart'}</td>
+                  </tr></tfoot>
+                </table>
+              </div>
+            )}
           </div>
         )}
         {tab === 'paiements' && (
@@ -162,7 +208,7 @@ function PaySupplierModal({ supplier, onClose }: { supplier: Supplier; onClose: 
       }}>Enregistrer le paiement</Button></>}>
       <div className="space-y-4">
         <Field label="Montant (FC)" hint="Réparti sur les factures impayées, de la plus ancienne à la plus récente"><div className="flex gap-2"><Input type="number" min={0} value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} className="h-12 text-lg font-semibold" autoFocus /><Button variant="secondary" onClick={() => setF({ ...f, amount: String(Math.round(due * 100) / 100) })}>Tout</Button></div></Field>
-        <Field label="Payé par"><Select value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })}>{['Espèces', 'Virement', 'Chèque', 'Mobile money'].map((m) => <option key={m}>{m}</option>)}</Select></Field>
+        <Field label="Payé par"><Select value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })}>{['Espèces', 'Virement', 'Chèque', 'Mobile money', CITY_PURCHASE_METHOD].map((m) => <option key={m}>{m}</option>)}</Select></Field>
         <ul className="text-xs text-slate-500 space-y-1">{open.map((i) => <li key={i.id} className="flex justify-between"><span>Facture {i.invoiceNumber || '—'} · {dateFr(i.invoiceDate)}</span><span className="tabular">{money(invoiceBalance(i))}</span></li>)}</ul>
       </div>
     </Modal>
@@ -215,7 +261,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
     locationId: inv?.locationId ?? s.locations.find((l) => l.type === 'storage')?.id ?? s.locations[0]?.id ?? '',
     declaredTotal: inv?.declaredTotal ? String(inv.declaredTotal) : '',
     discount: inv?.discount ? String(inv.discount) : '', discountPct: inv?.discountPct ? String(inv.discountPct) : '', paidOnReceipt: inv?.paidOnReceipt ? String(inv.paidOnReceipt) : '',
-    payMode: (!inv?.paidOnReceipt ? 'credit' : inv.paidOnReceipt >= inv.total - 1 ? 'full' : 'partial') as 'credit' | 'full' | 'partial',
+    payMode: (inv?.paidMethod === CITY_PURCHASE_METHOD ? 'city' : !inv?.paidOnReceipt ? 'credit' : inv.paidOnReceipt >= inv.total - 1 ? 'full' : 'partial') as 'credit' | 'full' | 'partial' | 'city',
     paidMethod: inv?.paidMethod ?? 'Espèces',
   })
   const [newSupplier, setNewSupplier] = useState(false)
@@ -257,7 +303,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
   const pct = Number(String(head.discountPct).replace(',', '.')) || 0
   const discount = pct > 0 ? Math.round(gross * pct) / 100 : Number(head.discount) || 0
   const total = Math.round((gross - discount) * 100) / 100
-  const paidNow = head.payMode === 'full' ? total : head.payMode === 'partial' ? Number(head.paidOnReceipt) || 0 : 0
+  const paidNow = head.payMode === 'full' || head.payMode === 'city' ? total : head.payMode === 'partial' ? Number(head.paidOnReceipt) || 0 : 0
   const declared = Number(head.declaredTotal) || 0
   const mismatch = declared > 0 && Math.abs(declared - total) > 1
   const missingExpiry = lines.filter((l) => !l.expiryDate).length
@@ -266,7 +312,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
 
   const draft = (): InvoiceDraft => ({
     supplierId: head.supplierId, invoiceNumber: head.invoiceNumber, invoiceDate: head.invoiceDate, locationId: head.locationId,
-    declaredTotal: declared, fromOcr, discount, discountPct: pct || undefined, paidOnReceipt: paidNow, paidMethod: paidNow > 0 ? head.paidMethod : undefined, notes: inv?.notes,
+    declaredTotal: declared, fromOcr, discount, discountPct: pct || undefined, paidOnReceipt: paidNow, paidMethod: paidNow > 0 ? (head.payMode === 'city' ? CITY_PURCHASE_METHOD : head.paidMethod) : undefined, notes: inv?.notes,
     lines: lines.map((l) => ({
       id: l.lineId, productId: l.productId, quantityBase: baseOf(l), purchasePriceBase: Math.round(costBase(l) * 100) / 100, expiryDate: l.expiryDate,
       batchNumber: l.batchNumber || undefined, rawName: l.rawName, confidence: l.confidence, flag: l.flag, note: l.note,
@@ -437,14 +483,14 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
             {declared > 0 && !mismatch && <p className="flex gap-2 text-sm text-success bg-emerald-50 rounded-xl p-3"><Check className="size-4" /> Totaux cohérents</p>}
             {!fixing && <div className="space-y-2">
               <p className="text-sm font-medium text-slate-700">Paiement</p>
-              <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 text-xs font-medium">
-                {([['full', 'Payée totalement'], ['partial', 'Acompte'], ['credit', 'À crédit']] as const).map(([v, label]) => (
+              <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 text-xs font-medium">
+                {([['full', 'Payée totalement'], ['partial', 'Acompte'], ['credit', 'À crédit'], ['city', 'Payée par Achat ville']] as const).map(([v, label]) => (
                   <button key={v} type="button" onClick={() => setHead({ ...head, payMode: v })} className={cx('rounded-lg px-1.5 py-2', head.payMode === v ? 'bg-white text-navy shadow-sm ring-1 ring-slate-200' : 'text-slate-500')}>{label}</button>
                 ))}
               </div>
               {head.payMode === 'partial' && <Field label="Montant payé maintenant (FC)"><Input type="number" min={0} value={head.paidOnReceipt} onChange={(e) => setHead({ ...head, paidOnReceipt: e.target.value })} /></Field>}
-              {head.payMode !== 'credit' && <Field label="Payé par"><Select value={head.paidMethod} onChange={(e) => setHead({ ...head, paidMethod: e.target.value })}>{['Espèces', 'Virement', 'Chèque', 'Mobile money'].map((m) => <option key={m}>{m}</option>)}</Select></Field>}
-              <p className="text-xs text-slate-500">{head.payMode === 'credit' ? `Reste dû au fournisseur : ${money(total)}. Vous pourrez payer en plusieurs fois.` : `${money(paidNow)} enregistré à la validation comme dépense « Paiement fournisseur »${paidNow < total ? ` · reste dû ${money(total - paidNow)}` : ''}.`}</p>
+              {head.payMode !== 'credit' && head.payMode !== 'city' && <Field label="Payé par"><Select value={head.paidMethod} onChange={(e) => setHead({ ...head, paidMethod: e.target.value })}>{['Espèces', 'Virement', 'Chèque', 'Mobile money'].map((m) => <option key={m}>{m}</option>)}</Select></Field>}
+              <p className="text-xs text-slate-500">{head.payMode === 'city' ? `Achetée avec l'argent d'une sortie « Achat ville » : pas de dette, pas de nouvelle dépense. Comparée aux sorties Achat ville du ${dateFr(head.invoiceDate)}.` : head.payMode === 'credit' ? `Reste dû au fournisseur : ${money(total)}. Vous pourrez payer en plusieurs fois.` : `${money(paidNow)} enregistré à la validation comme dépense « Paiement fournisseur »${paidNow < total ? ` · reste dû ${money(total - paidNow)}` : ''}.`}</p>
             </div>}
             {image && <img src={image} alt="Facture lue" className="rounded-xl ring-1 ring-slate-200 max-h-60 w-full object-contain bg-slate-50" />}
             <div className="space-y-1.5 text-xs">
@@ -531,7 +577,7 @@ function InvoiceView({ inv }: { inv: Invoice }) {
         footer={<><Button variant="secondary" onClick={() => setPay({ ...pay, open: false })}>Annuler</Button><Button onClick={() => { if (act((d, c) => registerPayment(d, c, inv.id, Number(pay.amount), pay.method), { success: 'Paiement enregistré.' }) !== undefined) setPay({ ...pay, open: false }) }}>Enregistrer</Button></>}>
         <div className="space-y-4">
           <Field label="Montant (FC)" hint="Ne peut dépasser le solde dû"><Input type="number" value={pay.amount} onChange={(e) => setPay({ ...pay, amount: e.target.value })} /></Field>
-          <Field label="Mode"><Select value={pay.method} onChange={(e) => setPay({ ...pay, method: e.target.value })}>{['Espèces', 'Virement', 'Chèque', 'Mobile money'].map((m) => <option key={m}>{m}</option>)}</Select></Field>
+          <Field label="Mode"><Select value={pay.method} onChange={(e) => setPay({ ...pay, method: e.target.value })}>{['Espèces', 'Virement', 'Chèque', 'Mobile money', CITY_PURCHASE_METHOD].map((m) => <option key={m}>{m}</option>)}</Select></Field>
         </div>
       </Modal>
     </div>

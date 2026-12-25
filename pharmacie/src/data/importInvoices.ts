@@ -9,7 +9,7 @@ export interface ImportLine { name: string; qty: number; unitPrice: number; tota
 export interface ImportInvoice {
   supplier: string; number: string; date: string; client?: string; page?: string
   lines: ImportLine[]; declaredSubtotal?: number | null; declaredTotal?: number | null
-  discountPct?: number; discountAmount?: number; paid?: number | null; incomplete?: boolean; notes?: string[]
+  discountPct?: number; discountAmount?: number; vatPct?: number; paid?: number | null; incomplete?: boolean; notes?: string[]
 }
 export interface ImportFile { format: string; source?: string; invoices: ImportInvoice[] }
 
@@ -81,6 +81,7 @@ export function importInvoices(s: AppState, ctx: Ctx, f: ImportFile, locationId:
       audit(s, ctx, 'supplier.create', 'supplier', sup.id, { name: sup.name, source: 'import' })
     }
     if (s.invoices.some((x) => x.supplierId === sup.id && x.invoiceNumber.trim() === inv.number.trim())) { skipped++; continue }
+    const vat = inv.vatPct && inv.vatPct > 0 ? inv.vatPct : 0
     const lines = inv.lines.map((l) => {
       let p = (l.productId ? s.products.find((x) => x.id === l.productId) : undefined) ?? findProductByName(s, l.name)
       if (!p) {
@@ -95,14 +96,21 @@ export function importInvoices(s: AppState, ctx: Ctx, f: ImportFile, locationId:
         audit(s, ctx, 'product.create', 'product', p.id, { name: p.name, source: 'import', salePrice: 'à définir' }, controlled)
       }
       return {
-        productId: p.id, quantityBase: l.qty, purchasePriceBase: l.unitPrice, expiryDate: l.expiryDate ?? '', batchNumber: l.batch || undefined, rawName: l.name,
+        productId: p.id, quantityBase: l.qty, purchasePriceBase: vat ? Math.round(l.unitPrice * (1 + vat / 100) * 10000) / 10000 : l.unitPrice, expiryDate: l.expiryDate ?? '', batchNumber: l.batch || undefined, rawName: l.name,
         flag: l.flag, note: l.note,
       }
     })
     const gross = inv.lines.reduce((a, l) => a + l.qty * l.unitPrice, 0)
     const net = inv.declaredTotal ?? 0
-    const discount = inv.discountPct && net ? Math.round((gross - net) * 100) / 100 : 0
+    // Remise : montant écrit, sinon % du brut ; sans TVA et avec un total écrit, la remise exacte = brut − total.
+    const rawDisc = inv.discountAmount && inv.discountAmount > 0 ? inv.discountAmount
+      : inv.discountPct && net && !vat && Math.abs(gross - net - (gross * inv.discountPct) / 100) <= Math.max(1, gross * 0.005) ? gross - net
+      : inv.discountPct ? (gross * inv.discountPct) / 100 : 0
+    // La TVA est incluse dans le coût des produits : la remise est ramenée au même niveau (TTC).
+    const discount = Math.round(rawDisc * (1 + vat / 100) * 100) / 100
     const notes = [...(inv.notes ?? [])]
+    if (vat) notes.push(`TVA ${vat} % incluse dans les prix d'achat.`)
+    if (inv.discountPct) notes.push(`Remise ${inv.discountPct} %.`)
     if (inv.incomplete) notes.unshift('Facture incomplète : vérifier la page manquante avant validation.')
     const d = saveInvoiceDraft(s, ctx, {
       supplierId: sup.id, invoiceNumber: inv.number, invoiceDate: inv.date, locationId, declaredTotal: net,

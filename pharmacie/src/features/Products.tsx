@@ -30,6 +30,7 @@ export function Products() {
   const [params] = useSearchParams()
   const [q, setQ] = useState('')
   const [cat, setCat] = useState('')
+  const [depot, setDepot] = useState('')
   const [filter, setFilter] = useState<Filter>((params.get('filtre') as Filter) ?? 'all')
   const [editing, setEditing] = useState<Product | 'new' | null>(null)
   const [importing, setImporting] = useState(false)
@@ -91,10 +92,11 @@ export function Products() {
       if (filter === 'perime' && !lotState.get(p.id)?.expired) return false
       if (filter === 'peremption' && !lotState.get(p.id)?.soon) return false
       if (cat && p.categoryId !== cat) return false
-      const hay = normalize(`${p.name} ${p.dosage} ${p.form} ${p.aliases.join(' ')} ${p.barcodes.join(' ')}`)
+      if (depot && p.supplierId !== depot) return false
+      const hay = normalize(`${p.name} ${p.dosage} ${p.form} ${p.activeIngredient ?? ''} ${p.aliases.join(' ')} ${p.barcodes.join(' ')}`)
       return words.every((w) => hay.includes(w))
     }).sort((a, b) => a.name.localeCompare(b.name))
-  }, [live, stock, q, cat, filter, lotState])
+  }, [live, stock, q, cat, depot, filter, lotState])
 
   return (
     <div>
@@ -126,12 +128,16 @@ export function Products() {
           <div className="flex gap-2 lg:ml-auto">
             <div className="relative flex-1 lg:w-72">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-slate-400" />
-              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Nom, alias, code…" className="pl-9" />
+              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Nom, principe actif, code…" className="pl-9" />
             </div>
             <Select value={cat} onChange={(e) => setCat(e.target.value)} className="!w-auto">
               <option value="">Catégories</option>
               {s.categories.filter((c) => !c.archived).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </Select>
+            {s.products.some((p) => p.supplierId) && <Select value={depot} onChange={(e) => setDepot(e.target.value)} className="!w-auto" aria-label="Dépôt">
+              <option value="">Dépôts</option>
+              {s.suppliers.filter((x) => s.products.some((p) => p.supplierId === x.id)).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </Select>}
           </div>
         </div>
         <UrgencyLegend className="px-4 py-2 border-b border-slate-100" />
@@ -160,9 +166,11 @@ export function Products() {
                     <input type="checkbox" className="size-4 accent-primary" aria-label={`Sélectionner ${productLabel(p)}`} checked={sel.has(p.id)} onChange={() => toggle(p.id)} /></td>}
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-3">
-                      <span className="grid size-10 place-items-center rounded-xl text-white font-bold text-sm shrink-0" style={{ background: `linear-gradient(135deg, ${c?.color ?? '#16697A'}, #12344D)` }}>{p.name[0]}</span>
+                      {p.photo ? <img src={p.photo} alt="" className="size-10 rounded-xl object-cover shrink-0 ring-1 ring-slate-200" />
+                        : <span className="grid size-10 place-items-center rounded-xl text-white font-bold text-sm shrink-0" style={{ background: `linear-gradient(135deg, ${c?.color ?? '#16697A'}, #12344D)` }}>{p.name[0]}</span>}
                       <div className="min-w-0">
                         <p className={cx('font-medium text-navy flex items-center gap-1.5', editMode && 'hover:underline cursor-pointer')} onClick={() => { if (editMode) nav(`/produits/${p.id}`) }}>{productLabel(p)} {p.controlled && <Lock className="size-3.5 text-violet-500" />}</p>
+                        {!editMode && p.activeIngredient && normalize(p.activeIngredient) !== normalize(p.name) && <p className="text-xs text-violet-700">{p.activeIngredient}</p>}
                         {!editMode && <p className="text-xs text-slate-500">{p.form} · {p.units.map((u) => `${unitTitle(p, u.unitType)}${u.factorToBaseUnit > 1 ? ' ×' + u.factorToBaseUnit : ''}`).join(' / ')}</p>}
                       </div>
                     </div>
