@@ -39,6 +39,16 @@ export function unitPrice(product: Product, unit: UnitType): number {
   return Math.round(product.salePriceBase * factorOf(product, unit))
 }
 
+/** Prix au rabais pour une unité de vente (0 si le produit n'en a pas). */
+export function discountUnitPrice(product: Product, unit: UnitType): number {
+  return product.discountPriceBase && product.discountPriceBase > 0 ? Math.round(product.discountPriceBase * factorOf(product, unit)) : 0
+}
+
+/** Prix d'une ligne de vente : rabais si demandé et défini, sinon prix normal. */
+export function linePrice(product: Product, unit: UnitType, discount?: boolean): number {
+  return (discount && discountUnitPrice(product, unit)) || unitPrice(product, unit)
+}
+
 /** Décompose une quantité canonique en boîtes / plaquettes / unités pour l'affichage. */
 const plural = (w: string) => (/[sxz]$/i.test(w) ? w : /(au|eu)$/i.test(w) ? w + 'x' : w + 's')
 /** Nom d'une unité pour un produit, en minuscules (« comprimé », « ampoules »…). */

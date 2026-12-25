@@ -4,7 +4,7 @@ import type {
   AppState, Category, Invoice, InvoiceLine, InventorySession, Lot, MovementType, PackagingPreset, Product, ProductUnit, Role, Sale, SaleItem,
   StockMovement, UnitType, User,
 } from '../domain/types'
-import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice, unitWord } from '../domain/rules'
+import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice, unitWord, linePrice } from '../domain/rules'
 import { uid } from '../domain/format'
 import { codeKey, findByCode, productCode } from '../domain/gs1'
 
@@ -186,6 +186,7 @@ function rescaleProduct(s: AppState, ctx: Ctx, p: Product, k: number) {
   for (const inv of s.inventories) for (const it of inv.items) if (it.productId === p.id) { it.theoreticalQty *= k; if (it.countedQty != null) it.countedQty *= k }
   for (const h of s.priceHistory) if (h.productId === p.id) { h.newValue = r2(h.newValue); if (h.oldValue != null) h.oldValue = r2(h.oldValue) }
   p.salePriceBase = r2(p.salePriceBase)
+  if (p.discountPriceBase) p.discountPriceBase = r2(p.discountPriceBase)
   p.threshold *= k
   audit(s, ctx, 'product.repackage', 'product', p.id, { name: p.name, factor: k })
 }
@@ -397,6 +398,7 @@ export function mergeProducts(s: AppState, ctx: Ctx, keepId: string, dupId: stri
   keep.aliases = [...new Set([...keep.aliases, ...names])]
   keep.barcodes = [...new Set([...keep.barcodes, ...dup.barcodes])]
   if (!(keep.salePriceBase > 0) && dup.salePriceBase > 0) keep.salePriceBase = pr(dup.salePriceBase)
+  if (!keep.discountPriceBase && dup.discountPriceBase) keep.discountPriceBase = pr(dup.discountPriceBase)
   keep.threshold = Math.max(keep.threshold, Math.round(dup.threshold * k))
   keep.controlled = keep.controlled || dup.controlled
   keep.updatedAt = ctx.now
@@ -421,7 +423,7 @@ export function patchProduct(s: AppState, ctx: Ctx, id: string, patch: Partial<P
 }
 
 // ---------- Ventes ----------
-export interface CartLine { productId: string; unit: UnitType; qty: number }
+export interface CartLine { productId: string; unit: UnitType; qty: number; /** vendu au prix au rabais */ discount?: boolean }
 
 export function previewSale(s: AppState, lines: CartLine[], locationId: string) {
   // Allocation FEFO globale en tenant compte des lignes multiples d'un même produit
@@ -469,11 +471,13 @@ export function createSale(
     offline: !ctx.online,
   }
   for (const p of preview) {
-    const price = unitPrice(p.product, p.line.unit)
+    const price = linePrice(p.product, p.line.unit, p.line.discount)
+    const discounted = price !== unitPrice(p.product, p.line.unit)
     const item: SaleItem = {
       productId: p.product.id, saleUnit: p.line.unit, saleQty: p.line.qty, baseQty: p.baseQty,
       unitPrice: price, lineTotal: Math.round(price * p.line.qty), allocations: p.allocations,
       uncoveredBase: p.missing || undefined,
+      ...(discounted ? { discounted: true, catalogPrice: unitPrice(p.product, p.line.unit) } : {}),
     }
     sale.items.push(item)
     sale.total += item.lineTotal
@@ -1096,6 +1100,19 @@ export const MOVEMENT_LABEL: MovementLabel = {
 }
 
 /** Saisie du prix de vente (ex. produits créés par import, prix « à fournir »). */
+/** Prix au rabais (par unité de base) ; 0 ou vide le retire. Doit rester sous le prix normal. */
+export function setDiscountPrice(s: AppState, ctx: Ctx, productId: string, price: number) {
+  authorize(s, ctx, 'catalog.edit')
+  const p = getProduct(s, productId)
+  if (!(price >= 0)) throw new DomainError('VALIDATION_ERROR', 'Prix au rabais invalide.')
+  if (price > 0 && p.salePriceBase > 0 && price >= p.salePriceBase) throw new DomainError('VALIDATION_ERROR', 'Le prix au rabais doit être inférieur au prix normal.')
+  const next = price > 0 ? price : undefined
+  if (p.discountPriceBase === next) return
+  p.discountPriceBase = next
+  p.updatedAt = ctx.now
+  audit(s, ctx, 'product.discountPrice', 'product', productId, { name: p.name, price: next ?? null })
+}
+
 /** Change seulement la catégorie d'un produit (modification rapide depuis la liste). */
 export function setProductCategory(s: AppState, ctx: Ctx, productId: string, categoryId: string) {
   authorize(s, ctx, 'catalog.edit')
@@ -1116,6 +1133,8 @@ export function setSalePrice(s: AppState, ctx: Ctx, productId: string, price: nu
   if (p.salePriceBase === price) return
   s.priceHistory.unshift({ id: uid('ph_'), productId, priceType: 'sale', oldValue: p.salePriceBase || null, newValue: price, changedBy: ctx.actor.id, changedAt: ctx.now })
   p.salePriceBase = price
+  // Un rabais qui ne serait plus inférieur au nouveau prix est retiré.
+  if (p.discountPriceBase && p.discountPriceBase >= price) p.discountPriceBase = undefined
   p.updatedAt = ctx.now
   audit(s, ctx, 'product.price', 'product', productId, { name: p.name, price })
 }

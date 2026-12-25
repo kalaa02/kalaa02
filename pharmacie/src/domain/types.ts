@@ -36,6 +36,8 @@ export interface Product {
   categoryId: string
   /** Prix de vente par unité canonique, en CDF */
   salePriceBase: number
+  /** prix au rabais facultatif (par unité de base) : le vendeur choisit à la caisse le prix normal ou ce prix */
+  discountPriceBase?: number
   /** Seuil d'alerte en unités canoniques */
   threshold: number
   controlled: boolean
@@ -132,6 +134,8 @@ export interface SaleItem {
   uncoveredBase?: number
   /** prix catalogue au moment de la saisie (ventes reprises du cahier, où le montant écrit fait foi) */
   catalogPrice?: number
+  /** vendu au prix au rabais (catalogPrice = prix normal) */
+  discounted?: boolean
   /** texte lu dans le cahier de caisse */
   rawText?: string
 }

@@ -4,7 +4,7 @@ import { AlertTriangle, Boxes, CalendarClock, Camera, ChevronDown, Lock, Plus, T
 import { Button, Field, Input, Modal, Select, cx } from '../components/ui'
 import { CameraScanner } from '../components/CameraScanner'
 import { act, getState, useStore } from '../data/store'
-import { addOpeningStock, findDuplicates, saveCatalogLists, saveCategory, saveProduct, setSellableStock, updateLotInfo, type ProductInput } from '../data/services'
+import { addOpeningStock, findDuplicates, saveCatalogLists, saveCategory, saveProduct, setDiscountPrice, setSellableStock, updateLotInfo, type ProductInput } from '../data/services'
 import { LotInfoModal } from './ProductDetail'
 import { productLabel, useCan } from '../data/selectors'
 import { CATEGORY_COLORS, DEFAULT_FORMS, describeQty, isExpired, sellableQty, suggestUnitName, unitTitle, unitWord } from '../domain/rules'
@@ -77,6 +77,10 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   const pu = units.some((u) => u.unitType === priceUnit) ? priceUnit : def
   const [price, setPrice] = useState(() => (product?.salePriceBase ? String(Math.round(product.salePriceBase * (product.units.find((u) => u.unitType === def)?.factorToBaseUnit ?? 1))) : ''))
   const salePriceBase = num(price) / factor(pu)
+  // Prix au rabais facultatif, saisi pour la même unité que le prix normal
+  const [disc, setDisc] = useState(() => (product?.discountPriceBase ? String(Math.round(product.discountPriceBase * (product.units.find((u) => u.unitType === def)?.factorToBaseUnit ?? 1))) : ''))
+  const discBase = num(disc) / factor(pu)
+  const discError = num(disc) > 0 && num(price) > 0 && discBase >= salePriceBase ? 'Le prix au rabais doit être inférieur au prix normal.' : ''
 
   // Stock déjà en rayon (nouveau produit uniquement)
   // à la création : le droit de créer le produit suffit pour saisir son stock de départ et ses péremptions
@@ -143,7 +147,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   const dups = useMemo(() => (f.name.length > 2 || f.barcodes.some((b) => b.trim().length >= 6) ? findDuplicates(getState(), `${f.name} ${f.dosage}`, f.barcodes.filter(Boolean), product?.id) : []), [f.name, f.dosage, f.barcodes, product?.id])
 
   const stockError = canStock && stockRows.some((x) => x.qty && !x.expiry) ? 'Indiquez la date de péremption.' : ''
-  const invalid = !f.name.trim() || (dups.length > 0 && !product && !ack) || !!stockError || !!fixError || (newCat !== null && !newCat.trim())
+  const invalid = !f.name.trim() || (dups.length > 0 && !product && !ack) || !!stockError || !!fixError || !!discError || (newCat !== null && !newCat.trim())
 
   const save = (again: boolean) => {
     const input: ProductInput = { ...f, name: f.name.trim(), salePriceBase: Math.round(salePriceBase * 10000) / 10000, units, barcodes: f.barcodes, aliases: f.aliases.map((a) => a.trim()).filter(Boolean) }
@@ -152,6 +156,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
       const fl = d.settings.forms ?? DEFAULT_FORMS
       if (input.form && !fl.includes(input.form) && can('catalog.edit')) saveCatalogLists(d, c, { forms: [...fl, input.form] })
       const saved = saveProduct(d, c, input, product?.id)
+      setDiscountPrice(d, c, saved.id, discBase > 0 ? Math.round(discBase * 10000) / 10000 : 0)
       if (canFix) for (const { l, target } of targets)
         setSellableStock(d, c, { productId: saved.id, locationId: l.id, targetBase: target, reason: fixInfo.reason || 'Correction depuis la fiche produit', expiryDate: fixInfo.expiry || undefined })
       if (canStock) for (const x of stockRows) if (x.base > 0)
@@ -271,7 +276,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
           <div className="flex gap-2 items-center">
             <Input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="À définir" className="max-w-40 tabular" />
             <span className="text-sm text-slate-500">FC par</span>
-            <Select value={pu} onChange={(e) => { const t = e.target.value as UnitType; if (num(price)) setPrice(String(Math.round(salePriceBase * factor(t)))); setPriceUnit(t) }} className="max-w-36">
+            <Select value={pu} onChange={(e) => { const t = e.target.value as UnitType; if (num(price)) setPrice(String(Math.round(salePriceBase * factor(t)))); if (num(disc)) setDisc(String(Math.round(discBase * factor(t)))); setPriceUnit(t) }} className="max-w-36">
               {units.map((u) => <option key={u.unitType} value={u.unitType}>{unitWord(nm, u.unitType)}</option>)}
             </Select>
           </div>
@@ -279,6 +284,14 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
             {num(price) > 0 ? units.filter((u) => u.unitType !== pu).map((u) => `${unitTitle(nm, u.unitType)} : ${money(Math.round(salePriceBase * u.factorToBaseUnit))}`).join(' · ') : 'Sans prix, le produit ne pourra pas être vendu.'}
           </p>
         </div>}
+        <div>
+          <p className="mb-1.5 text-sm font-medium text-slate-700">Prix au rabais <span className="font-normal text-slate-400">(facultatif)</span></p>
+          <div className="flex gap-2 items-center">
+            <Input inputMode="decimal" value={disc} onChange={(e) => setDisc(e.target.value)} placeholder="Aucun" aria-label="Prix au rabais" className={cx('max-w-40 tabular', discError && 'ring-red-300')} />
+            <span className="text-sm text-slate-500">FC par {unitWord(nm, pu)}</span>
+          </div>
+          <p className={cx('mt-1 text-xs', discError ? 'text-danger' : 'text-slate-500')}>{discError || 'À la caisse, le vendeur choisit « Prix normal » ou « Rabais » pour chaque article.'}</p>
+        </div>
 
         {/* 4. Stock en rayon et péremptions */}
         {canStock && (

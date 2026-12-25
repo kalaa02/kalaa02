@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ProductForm } from './ProductForm'
 import { Camera, Check, Download, Eraser, FileSpreadsheet, GitMerge, Lock, Package, PencilLine, Plus, Search, Tags, Trash2 } from 'lucide-react'
-import { CategoryCell, ExpiryCell, FormCell, PackCell, PriceCell, StockCell } from './QuickEdit'
+import { CategoryCell, DiscountCell, ExpiryCell, FormCell, PackCell, PriceCell, StockCell } from './QuickEdit'
 import { DeleteProductsModal, MergeProductsModal } from './MergeProducts'
 import { CatalogSettings } from './CatalogSettings'
 import { TableImport } from './TableImport'
@@ -13,7 +13,7 @@ import { getState, toast } from '../data/store'
 import { Badge, Button, Card, cx, Empty, Input, PageHeader, Progress, Select, Table, Tabs } from '../components/ui'
 import { useStore } from '../data/store'
 import { productLabel, useCan, useStockMap } from '../data/selectors'
-import { unitTitle, unitWord, describeQty, normalize, unitPrice } from '../domain/rules'
+import { unitTitle, unitWord, describeQty, normalize, unitPrice, discountUnitPrice } from '../domain/rules'
 import { money } from '../domain/format'
 import type { Product } from '../domain/types'
 import { downloadCsv } from '../utils/export'
@@ -117,7 +117,7 @@ export function Products() {
           </SelectionBar>}
           <Table className={editMode ? '[&_td]:!px-2 [&_th]:!px-2 [&_td]:!py-2' : undefined} head={[...(canSelect ? [<input key="all" type="checkbox" className="size-4 accent-primary align-middle" aria-label="Tout sélectionner"
             checked={list.length > 0 && list.every((p) => sel.has(p.id))}
-            onChange={(e) => setSel(e.target.checked ? new Set([...sel, ...list.map((p) => p.id)]) : new Set([...sel].filter((id) => !list.some((p) => p.id === id))))} />] : []), 'Produit', ...(editMode ? ['Forme', 'Conditionnement'] : []), 'Catégorie', 'Prix', ...(editMode ? ['Péremption'] : []), 'Stock vendable', 'Statut']}>
+            onChange={(e) => setSel(e.target.checked ? new Set([...sel, ...list.map((p) => p.id)]) : new Set([...sel].filter((id) => !list.some((p) => p.id === id))))} />] : []), 'Produit', ...(editMode ? ['Forme', 'Conditionnement'] : []), 'Catégorie', 'Prix', ...(editMode ? ['Prix au rabais', 'Péremption'] : []), 'Stock vendable', 'Statut']}>
             {list.map((p) => {
               const st = stock.get(p.id) ?? 0
               const c = s.categories.find((x) => x.id === p.categoryId)
@@ -138,8 +138,10 @@ export function Products() {
                   </td>
                   {editMode && <td className="px-4 py-3"><FormCell s={s} p={p} editable={canCatalog} /></td>}
                   {editMode && <td className="px-4 py-3"><PackCell s={s} p={p} editable={canCatalog} onOther={() => setEditing(p)} onManage={() => setCatalog(true)} /></td>}
-                  <td className="px-4 py-3"><CategoryCell s={s} p={p} editable={editMode && can('catalog.edit')} /></td>
-                  <td className="px-4 py-3 tabular whitespace-nowrap">{editMode ? <PriceCell p={p} unit={def} editable={can('catalog.edit')} /> : p.salePriceBase > 0 ? <><span className="font-semibold text-navy">{money(unitPrice(p, def))}</span><span className="text-xs text-slate-400"> /{unitWord(p, def)}</span></> : <Badge tone="warning">Prix à définir</Badge>}</td>
+                  <td className="px-4 py-3"><CategoryCell s={s} p={p} editable={editMode && can('catalog.edit')} onManage={() => setCatalog(true)} /></td>
+                  <td className="px-4 py-3 tabular whitespace-nowrap">{editMode ? <PriceCell p={p} unit={def} editable={can('catalog.edit')} /> : p.salePriceBase > 0 ? <><span className="font-semibold text-navy">{money(unitPrice(p, def))}</span><span className="text-xs text-slate-400"> /{unitWord(p, def)}</span>
+                    {discountUnitPrice(p, def) > 0 && <span className="block text-xs text-amber-700">rabais {money(discountUnitPrice(p, def))}</span>}</> : <Badge tone="warning">Prix à définir</Badge>}</td>
+                  {editMode && <td className="px-4 py-3"><DiscountCell p={p} unit={def} editable={can('catalog.edit')} /></td>}
                   {editMode && <td className="px-4 py-3"><ExpiryCell s={s} p={p} editable={can('lot.edit') || can('stock.adjust')} pending={pendingExpiry[p.id] ?? ''}
                     setPending={(v) => setPendingExpiry((x) => ({ ...x, [p.id]: v }))} onOpen={() => nav(`/produits/${p.id}`)} /></td>}
                   <td className={cx('px-4 py-3', !editMode && 'w-56')}>

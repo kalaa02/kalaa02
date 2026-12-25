@@ -139,3 +139,19 @@ describe('fusion et suppression de produits', () => {
     expect(sellableQty(p.id, s.balances, s.lots, loc)).toBe(100)
   })
 })
+
+describe('prix au rabais', () => {
+  it('le vendeur choisit prix normal ou rabais ; la vente garde le prix normal pour comparaison', () => {
+    const { s, ctx, loc, p } = setup() // 50 FC/unité, plaquette de 10
+    S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 100, expiryDate: y(1), purchasePriceBase: 20, locationId: loc })
+    expect(() => S.setDiscountPrice(s, ctx, p.id, 60)).toThrow(/inférieur/)
+    S.setDiscountPrice(s, ctx, p.id, 40)
+    const sale = S.createSale(s, ctx, { lines: [{ productId: p.id, unit: 'blister', qty: 1 }, { productId: p.id, unit: 'blister', qty: 2, discount: true }], locationId: loc, operationId: 'op-rabais' })
+    expect(sale.items[0]).toMatchObject({ unitPrice: 500, lineTotal: 500 })
+    expect(sale.items[0].discounted).toBeUndefined()
+    expect(sale.items[1]).toMatchObject({ unitPrice: 400, lineTotal: 800, discounted: true, catalogPrice: 500 })
+    expect(sale.total).toBe(1300)
+    S.setSalePrice(s, ctx, p.id, 35) // nouveau prix sous le rabais : rabais retiré
+    expect(s.products.find((x) => x.id === p.id)!.discountPriceBase).toBeUndefined()
+  })
+})

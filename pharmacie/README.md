@@ -47,6 +47,8 @@ Les données de démonstration sont **fictives** et peuvent être réinitialisé
 
 - **Nouveau produit** : seul le nom est obligatoire. On choisit le conditionnement (boîte de plaquettes, boîte d'unités, ou une seule unité), le prix pour l'unité de son choix (les autres prix sont calculés), le code-barres (caméra ou douchette) et, si besoin, le **stock déjà en rayon** (quantité, péremption, prix d'achat). Changer le conditionnement d'un produit qui a du stock (ex. reçu « à la boîte », vendu ensuite à la plaquette) convertit le stock, les lots et l'historique.
 - **Modifier dans la liste** (page Produits) : sans ouvrir la fiche, on change la forme (avec « + Nouvelle forme… »), le conditionnement, la catégorie, le prix et l'unité de vente, la péremption et le stock vendable. Chaque case s'enregistre en la quittant ; un changement de stock crée un ajustement tracé.
+- **Prix au rabais** (facultatif, dans la fiche ou dans la liste) : à la caisse, chaque article du panier propose « Prix normal » ou « Rabais » ; le vendeur choisit. La vente garde le prix normal en mémoire pour comparaison.
+- Dans la liste, la catégorie se change au menu déroulant, avec « + Nouvelle catégorie… » et « Renommer / gérer les catégories… ».
 - **Fusionner / supprimer** : cocher deux produits saisis en double, puis « Fusionner » : le stock, les lots, les ventes, les factures et les codes-barres passent sur le produit gardé (quantités converties si le conditionnement diffère). « Supprimer » retire une fiche mal saisie qui n'a encore ni stock ni historique.
 - **À la caisse**, plusieurs façons d'ajouter un article :
   - recherche par nom, avec quantité et unité : « 2 plq paracétamol », « doliprane x3 ». Une faute de frappe propose les produits proches ;
