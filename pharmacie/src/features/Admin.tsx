@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { Database, Download, KeyRound, RefreshCw, FileSpreadsheet, Pencil, Plus, Power, Rocket, RotateCcw, Settings, ShieldCheck, Upload, Users } from 'lucide-react'
+import { Database, Download, KeyRound, RefreshCw, FileSpreadsheet, Pencil, Plus, Power, Rocket, Settings, ShieldCheck, Upload, Users } from 'lucide-react'
 import { Avatar, Badge, Button, Card, CardHeader, Confirm, Field, Input, Modal, PageHeader, Select, Table, Tabs, cx } from '../components/ui'
-import { act, getState, replaceState, resetDemo, setPassword, startRealData, toast, useStore } from '../data/store'
-import { MIN_PASSWORD, hashPassword } from '../utils/password'
+import { act, getState, replaceState, setPassword, startRealData, toast, useStore } from '../data/store'
+import { MIN_PASSWORD, hashPassword, isDemoUser } from '../utils/password'
 import { GRANTABLE, activeGrants, saveUser, setUserGrants, toggleUser, updateSettings } from '../data/services'
 import { productLabel } from '../data/selectors'
 import { dateTimeFr } from '../domain/format'
@@ -214,10 +214,10 @@ function AuditTab() {
 }
 
 function BackupTab() {
-  const [reset, setReset] = useState(false)
   const [real, setReal] = useState(false)
   const me = useStore((s) => s.users.find((u) => u.id === s.currentUserId))
   const cloudOn = useStore((s) => !!s.cloud?.connected)
+  const hasDemo = useStore((s) => s.users.some((u) => isDemoUser(u.email)))
   const [form, setForm] = useState({ pharmacyName: '', managerName: '', email: '', confirm: '', pwd: '', pwd2: '' })
   const [restore, setRestore] = useState<File | null>(null)
   const exportJson = () => {
@@ -238,7 +238,7 @@ function BackupTab() {
   }
   return (
     <div className="grid md:grid-cols-3 gap-6">
-      {!cloudOn && <Card className="p-6 md:col-span-3 bg-hero text-white ring-0">
+      {!cloudOn && hasDemo && <Card className="p-6 md:col-span-3 bg-hero text-white ring-0">
         <div className="flex flex-wrap items-center gap-4">
           <span className="grid size-12 place-items-center rounded-2xl bg-white/15"><Rocket className="size-6" /></span>
           <div className="flex-1 min-w-60">
@@ -274,7 +274,6 @@ function BackupTab() {
           <Upload className="size-4" /> Choisir un fichier
           <input type="file" accept="application/json" className="hidden" onChange={(e) => setRestore(e.target.files?.[0] ?? null)} />
         </label>
-        {!cloudOn && <Button className="mt-2 w-full" variant="ghost" icon={RotateCcw} onClick={() => setReset(true)}>Réinitialiser la démo</Button>}
       </Card>
       <Confirm open={!!restore} onClose={() => setRestore(null)} danger title="Restaurer cette sauvegarde ?" confirmLabel="Restaurer"
         text={`Toutes les données actuelles seront remplacées par « ${restore?.name} ». Exportez d'abord une sauvegarde si nécessaire.`}
@@ -295,8 +294,6 @@ function BackupTab() {
           <p className="text-xs text-slate-500">Conseil : téléchargez d'abord une sauvegarde si vous voulez garder la démo.</p>
         </div>
       </Modal>
-      <Confirm open={reset} onClose={() => setReset(false)} danger title="Réinitialiser les données de démonstration ?" confirmLabel="Réinitialiser"
-        text="Toutes les données locales seront remplacées par le jeu de démonstration fictif." onConfirm={() => { resetDemo(); setReset(false); toast('Démo réinitialisée.', 'success') }} />
     </div>
   )
 }

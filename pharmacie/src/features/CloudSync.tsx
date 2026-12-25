@@ -52,7 +52,7 @@ export function CloudSync() {
         <ol className="mt-4 space-y-2 text-sm text-slate-600 list-decimal ml-5">
           <li>Onglet <b>Utilisateurs</b> → <b>Inviter</b> : son nom, son e-mail, le rôle.</li>
           <li>Envoyez-lui le lien de l'application.</li>
-          <li>Il l'ouvre dans Chrome, l'installe (menu ⋮ → Installer l'application), puis appuie sur <b>« Première connexion sur ce téléphone »</b> et choisit son mot de passe.</li>
+          <li>Il l'ouvre dans Chrome, l'installe (menu ⋮ → Installer l'application), puis appuie sur <b>« Première connexion sur ce téléphone »</b> et choisit son mot de passe, ou sur <b>« Continuer avec Google »</b> si son adresse invitée est un compte Google.</li>
         </ol>
         <div className="mt-4 flex items-center gap-2 rounded-xl bg-slate-50 ring-1 ring-slate-200 px-3 py-2 font-mono text-sm text-navy">{APP_URL}</div>
         <div className="mt-3 flex flex-wrap gap-2">

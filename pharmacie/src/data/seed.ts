@@ -1,4 +1,5 @@
-// Données de démonstration FICTIVES (section 30) — ne pas confondre avec des données réelles.
+// Données de démonstration FICTIVES : utilisées seulement par les tests automatiques, jamais par l'application.
+// L'application démarre vide (createBlankState) et récupère les données de la pharmacie à la connexion.
 import type { AppState, Product, UnitType, User } from '../domain/types'
 import { todayISO } from '../domain/rules'
 import * as S from './services'
@@ -216,4 +217,10 @@ export function createEmptyState(args: { pharmacyName: string; managerName: stri
     settings: { ...demo.settings, pharmacyName: args.pharmacyName, address: 'Lubumbashi, RDC', phone: '' },
     counters: { sale: 0, invoice: 0 },
   }
+}
+
+/** Téléphone neuf : aucun compte ni donnée. La première connexion télécharge la pharmacie en ligne. */
+export function createBlankState(): AppState {
+  const base = createEmptyState({ pharmacyName: '', managerName: '', email: '' })
+  return { ...base, users: [], currentUserId: null, auditLogs: [] }
 }

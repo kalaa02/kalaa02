@@ -13,7 +13,7 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app'
 import { produce } from 'immer'
 import {
-  connectAuthEmulator, createUserWithEmailAndPassword, deleteUser, getAuth, signInWithEmailAndPassword, signOut, type Auth,
+  connectAuthEmulator, createUserWithEmailAndPassword, deleteUser, getAdditionalUserInfo, getAuth, GoogleAuthProvider, signInWithCredential, signInWithEmailAndPassword, signInWithPopup, signOut, type Auth, type UserCredential,
 } from 'firebase/auth'
 import {
   Timestamp, collection, connectFirestoreEmulator, doc, getDoc, getDocs, initializeFirestore, onSnapshot, persistentLocalCache,
@@ -22,7 +22,7 @@ import {
 import type { AppState, StockBalance, User } from '../domain/types'
 import { refreshAlerts } from './services'
 import { applyRemote, getState, setSyncHook, setWholeState, toast } from './store'
-import { createSeedState } from './seed'
+import { createBlankState } from './seed'
 import { firebaseConfig } from './firebaseConfig'
 
 const PHARMACY = 'pharmacies/main'
@@ -207,7 +207,7 @@ export function startListening(onFirst?: () => void) {
 }
 
 // ---------- Comptes ----------
-export type CloudError = 'not-invited' | 'wrong-password' | 'no-account' | 'weak-password' | 'offline' | 'other-pharmacy' | 'exists-online' | 'unknown'
+export type CloudError = 'cancelled' | 'popup-blocked' | 'not-invited' | 'wrong-password' | 'no-account' | 'weak-password' | 'offline' | 'other-pharmacy' | 'exists-online' | 'unknown'
 export class CloudFailure extends Error {
   code: CloudError
   constructor(code: CloudError, msg?: string) { super(msg ?? code); this.code = code }
@@ -250,10 +250,53 @@ export async function cloudSignIn(email: string, password: string, create: boole
   return m
 }
 
+/** Client OAuth « Web » du projet Firebase (public) : jeton Google accepté par Firebase. */
+export const GOOGLE_WEB_CLIENT_ID = '424576196163-fn3l13mbt1h3fqnb5b1id8bvin34mt9t.apps.googleusercontent.com'
+
+/**
+ * Connexion avec Google. Navigateur : fenêtre Google. Application Android : sélecteur de compte du téléphone
+ * (Google interdit sa page de connexion dans une application). Renvoie l'e-mail du compte, s'il est invité.
+ */
+export async function cloudSignInGoogle(): Promise<string> {
+  const { auth } = init()
+  let cred: UserCredential
+  try {
+    const { Capacitor } = await import('@capacitor/core')
+    if (Capacitor.isNativePlatform()) {
+      const { SocialLogin } = await import('@capgo/capacitor-social-login')
+      await SocialLogin.initialize({ google: { webClientId: GOOGLE_WEB_CLIENT_ID, skipAuthOnlyAuthorizationAfterSignIn: true } })
+      const res = await SocialLogin.login({ provider: 'google', options: {} })
+      const idToken = (res.result as { idToken?: string | null }).idToken
+      if (!idToken) throw new CloudFailure('unknown', 'google-no-token')
+      cred = await signInWithCredential(auth, GoogleAuthProvider.credential(idToken))
+    } else {
+      const provider = new GoogleAuthProvider()
+      provider.setCustomParameters({ prompt: 'select_account' })
+      cred = await signInWithPopup(auth, provider)
+    }
+  } catch (e) {
+    if (e instanceof CloudFailure) throw e
+    const code = (e as { code?: string })?.code ?? String((e as Error)?.message ?? e)
+    if (/popup-closed|cancelled-popup|canceled|cancelled|user.?cancel/i.test(code)) throw new CloudFailure('cancelled')
+    if (code === 'auth/popup-blocked') throw new CloudFailure('popup-blocked')
+    authError(e)
+  }
+  const email = cred.user.email?.toLowerCase()
+  let m: Awaited<ReturnType<typeof member>> = null
+  try { if (email) m = await member(email) } catch (e) { if ((e as { code?: string }).code !== 'permission-denied') throw e }
+  if (!email || !m || !m.active) {
+    // compte Google inconnu de la pharmacie : on ne garde pas le compte créé à l'instant
+    if (getAdditionalUserInfo(cred)?.isNewUser) await deleteUser(cred.user).catch(() => {})
+    else await signOut(auth).catch(() => {})
+    throw new CloudFailure('not-invited')
+  }
+  return email
+}
+
 /** Nouvel appareil : remplace les données locales par celles de la pharmacie en ligne. */
 export async function downloadAll(email: string, onProgress?: (n: number) => void) {
   const { db } = init()
-  const base = createSeedState()
+  const base = createBlankState()
   const s: AppState = {
     ...base, users: [], categories: [], locations: [], suppliers: [], products: [], lots: [], balances: [], movements: [], sales: [],
     customerReturns: [], invoices: [], expenses: [], cashClosures: [], inventories: [], notifications: [], attendance: [], priceHistory: [],

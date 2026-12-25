@@ -3,7 +3,7 @@ import { useRef, useSyncExternalStore } from 'react'
 import { current, isDraft, produce, setAutoFreeze } from 'immer'
 import type { AppState, User } from '../domain/types'
 import { DomainError } from '../domain/rules'
-import { createEmptyState, createSeedState, STATE_VERSION } from './seed'
+import { createBlankState, createEmptyState, STATE_VERSION } from './seed'
 import { refreshAlerts, syncPending, type Ctx } from './services'
 
 const KEY = 'pharmaflow.state'
@@ -15,8 +15,8 @@ function load(): AppState {
       const s = JSON.parse(raw) as AppState
       if (s.version === STATE_VERSION) return s
     }
-  } catch { /* état corrompu : on repart sur la démo */ }
-  return createSeedState()
+  } catch { /* état corrompu : téléphone vierge, les données reviennent à la connexion */ }
+  return createBlankState()
 }
 
 let state: AppState = load()
@@ -144,15 +144,6 @@ export function setPassword(userId: string, p: { hash: string; salt: string } | 
 export function logout() { setRaw((s) => { s.currentUserId = null }) }
 
 export const isCloud = () => !!state.cloud?.connected
-
-export function resetDemo() {
-  if (isCloud()) throw new Error('Synchronisation active : réinitialisation impossible.')
-  const keepUser = state.currentUserId
-  state = createSeedState()
-  state.currentUserId = keepUser
-  persist()
-  emit()
-}
 
 export function startRealData(args: { pharmacyName: string; managerName: string; email: string; password: { hash: string; salt: string } }) {
   if (isCloud()) throw new Error('Synchronisation active : impossible de repartir à vide.')

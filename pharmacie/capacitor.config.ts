@@ -6,6 +6,8 @@ const config: CapacitorConfig = {
   appName: 'PharmaFlow',
   webDir: 'dist',
   android: { allowMixedContent: false },
+  // Connexion Google native (sélecteur de compte Android) : seul le fournisseur Google est embarqué.
+  plugins: { SocialLogin: { providers: { google: true, facebook: false, apple: false, twitter: false }, logLevel: 1 } },
 }
 
 export default config

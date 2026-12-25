@@ -103,7 +103,7 @@ export function Modal({ open, onClose, title, subtitle, children, footer, size =
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6" role="dialog" aria-modal>
       <div className="absolute inset-0 bg-navy-900/50 backdrop-blur-[2px]" onClick={onClose} />
       <div ref={ref} className={cx(
-        'anim-pop relative w-full bg-white shadow-2xl rounded-t-3xl sm:rounded-3xl max-h-[92vh] flex flex-col',
+        'anim-pop relative w-full bg-white shadow-2xl rounded-t-3xl sm:rounded-3xl max-h-[calc(100dvh-env(safe-area-inset-top)-1rem)] sm:max-h-[92vh] flex flex-col pb-[env(safe-area-inset-bottom)] sm:pb-0',
         size === 'sm' && 'sm:max-w-md', size === 'md' && 'sm:max-w-lg', size === 'lg' && 'sm:max-w-2xl', size === 'xl' && 'sm:max-w-4xl',
       )}>
         <div className="flex items-start justify-between gap-4 px-6 pt-5 pb-3">
