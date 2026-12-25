@@ -10,12 +10,13 @@ import { dateFr, money } from '../domain/format'
 export interface ResetTarget { all?: boolean; productIds?: string[]; lines?: { lotId: string; locationId: string }[] }
 
 /** Barre affichée quand des lignes sont cochées. */
-export function SelectionBar({ count, onReset, onClear }: { count: number; onReset: () => void; onClear: () => void }) {
+export function SelectionBar({ count, onReset, onClear, children }: { count: number; onReset?: () => void; onClear: () => void; children?: React.ReactNode }) {
   if (!count) return null
   return (
     <div className="sticky top-2 z-10 mx-4 my-3 flex flex-wrap items-center gap-3 rounded-xl bg-navy px-4 py-2.5 text-white shadow-lift">
       <span className="text-sm font-medium">{count} sélectionné{count > 1 ? 's' : ''}</span>
-      <Button size="sm" variant="danger" icon={Eraser} onClick={onReset}>Remettre à zéro</Button>
+      {children}
+      {onReset && <Button size="sm" variant="danger" icon={Eraser} onClick={onReset}>Remettre le stock à zéro</Button>}
       <button type="button" onClick={onClear} className="ml-auto inline-flex items-center gap-1 text-sm text-white/70 hover:text-white"><X className="size-4" /> Désélectionner</button>
     </div>
   )

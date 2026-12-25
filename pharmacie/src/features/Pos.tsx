@@ -1,6 +1,6 @@
 import { findByCode, parseGs1, productCode } from '../domain/gs1'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Camera, Minus, Mic, MicOff, Plus, Printer, ScanBarcode, Search, Share2, ShieldAlert, ShoppingCart, Trash2, Check, WifiOff, X, Lock, Link2, PackagePlus } from 'lucide-react'
+import { Camera, Minus, Plus, Printer, ScanBarcode, Search, Share2, ShieldAlert, ShoppingCart, Trash2, Check, WifiOff, X, Lock, Link2, PackagePlus } from 'lucide-react'
 import { Badge, Button, Card, Empty, Field, Input, Modal, Select, Textarea, cx } from '../components/ui'
 import { CameraScanner } from '../components/CameraScanner'
 import { act, getState, toast, useOnline, useStore } from '../data/store'
@@ -28,8 +28,6 @@ export function Pos() {
   const searchRef = useRef<HTMLInputElement>(null)
   const [unknown, setUnknown] = useState<string | null>(null)
   const [creating, setCreating] = useState<{ name?: string; barcode?: string } | null>(null)
-  const [listening, setListening] = useState(false)
-  const recRef = useRef<SpeechRec | null>(null)
   const parsed = useMemo(() => parseSaleQuery(q), [q])
 
   // Produits les plus vendus (30 jours) affichés en premier quand la recherche est vide
@@ -52,7 +50,7 @@ export function Pos() {
       return words.every((w) => hay.includes(w))
     })
     if (exact.length || n.length < 3 || /^\d+$/.test(n)) return { fuzzy: false, results: exact }
-    // Faute de frappe ou de dictée : propositions les plus proches
+    // Faute de frappe : propositions les plus proches
     const near = list.map((p) => ({ p, sc: matchProduct([p], parsed.text).score })).filter((x) => x.sc >= 0.4).sort((a, b) => b.sc - a.sc).slice(0, 8).map((x) => x.p)
     return { fuzzy: true, results: near }
   }, [parsed.text, s.products, popularity])
@@ -81,7 +79,7 @@ export function Pos() {
     return `Code ${code} inconnu`
   }, [add])
 
-  /** Valide la recherche : code-barres exact, sinon produit unique (avec la quantité tapée ou dictée). */
+  /** Valide la recherche : code-barres exact, sinon produit unique (avec la quantité tapée). */
   const submitQuery = useCallback((text: string) => {
     const st = getState()
     const code = text.trim()
@@ -90,29 +88,6 @@ export function Pos() {
     if (/^\d{6,}$/.test(code) || parseGs1(code)) { setUnknown(productCode(code)); setQ(''); return true }
     return false
   }, [add])
-
-  const dictate = () => {
-    if (listening) { recRef.current?.stop(); return }
-    const Ctor = (window as unknown as { SpeechRecognition?: SpeechRecCtor; webkitSpeechRecognition?: SpeechRecCtor }).SpeechRecognition
-      ?? (window as unknown as { webkitSpeechRecognition?: SpeechRecCtor }).webkitSpeechRecognition
-    if (!Ctor) { toast('La dictée n’est pas disponible sur ce navigateur (essayez Chrome).', 'danger'); return }
-    const rec = new Ctor()
-    rec.lang = 'fr-FR'; rec.interimResults = false; rec.maxAlternatives = 1
-    rec.onresult = (e) => {
-      const said = e.results[0][0].transcript.replace(/[.?!]$/, '')
-      setQ(said)
-      const pq = parseSaleQuery(said)
-      const n = normalize(pq.text)
-      const list = getState().products.filter((p) => p.active && normalize(`${p.name} ${p.dosage} ${p.aliases.join(' ')}`).includes(n))
-      const best = list.length === 1 ? { product: list[0], score: 1 } : matchProduct(getState().products, pq.text)
-      if (best.product && best.score >= 0.8) { add(best.product.id, pq.unit, pq.qty); toast(`${pq.qty} × ${productLabel(best.product)} ajouté`, 'success'); setQ('') }
-    }
-    rec.onerror = (e) => { if (e.error === 'not-allowed') toast('Autorisez le micro pour dicter.', 'danger'); else if (e.error === 'network') toast('La dictée a besoin d’Internet.', 'danger') }
-    rec.onend = () => setListening(false)
-    recRef.current = rec
-    setListening(true)
-    rec.start()
-  }
 
   // Raccourcis clavier : / pour la recherche, F9 pour valider
   useEffect(() => {
@@ -168,7 +143,6 @@ export function Pos() {
               placeholder="Nom, code-barres ou « 2 plq paracétamol »…"
               className="w-full h-14 rounded-2xl bg-white pl-12 pr-4 text-base shadow-card ring-1 ring-slate-200 focus:outline-none focus:ring-2 focus:ring-primary" />
           </div>
-          <Button size="lg" variant="secondary" className={cx('h-14 px-4', listening && '!bg-red-50 !text-danger ring-red-200 animate-pulse')} onClick={dictate} aria-label="Dicter le produit" title="Dicter (ex. « deux plaquettes de paracétamol »)">{listening ? <MicOff className="size-5" /> : <Mic className="size-5" />}</Button>
           <Button size="lg" variant="secondary" className="h-14 px-4" onClick={() => setScan(true)} aria-label="Scanner avec la caméra" title="Scanner les codes-barres avec la caméra"><Camera className="size-5" /></Button>
         </div>
         {(parsed.qty > 1 || parsed.unit) && parsed.text && (
@@ -336,11 +310,6 @@ export function Pos() {
     </div>
   )
 }
-
-interface SpeechRec { lang: string; interimResults: boolean; maxAlternatives: number; start(): void; stop(): void
-  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null
-  onerror: ((e: { error: string }) => void) | null; onend: (() => void) | null }
-type SpeechRecCtor = new () => SpeechRec
 
 /** Code-barres scanné qui n'existe pas encore : créer le produit ou associer le code à un produit existant. */
 function UnknownCodeModal({ code, canEdit, onClose, onCreate, onLinked }: { code: string; canEdit: boolean; onClose: () => void; onCreate: () => void; onLinked: (productId: string) => void }) {

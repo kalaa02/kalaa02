@@ -45,6 +45,10 @@ export interface Product {
   /** Nom de l'unité de base à la vente (comprimé, ampoule, flacon…). Absent : « unité ». */
   unitName?: string
   active: boolean
+  /** produit supprimé (fiche vide) ou fusionné dans un autre : gardé pour la synchronisation, caché partout */
+  deletedAt?: string
+  /** produit qui a repris son stock et son historique */
+  mergedInto?: string
   createdAt: string
   updatedAt: string
 }

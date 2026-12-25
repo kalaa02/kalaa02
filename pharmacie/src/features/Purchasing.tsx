@@ -241,7 +241,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
     }))
     setLines((ls) => [...ls, ...d.lines.map((l) => {
       const exact = findProductByName(s, l.name)
-      const best = exact ? { p: exact, sc: 1 } : s.products.map((p) => ({ p, sc: similarity(p.name, l.name) })).sort((a, b) => b.sc - a.sc)[0]
+      const best = exact ? { p: exact, sc: 1 } : s.products.filter((p) => !p.deletedAt).map((p) => ({ p, sc: similarity(p.name, l.name) })).sort((a, b) => b.sc - a.sc)[0]
       const confident = best && best.sc > 0.6
       return {
         key: uid(), productId: confident ? best.p.id : '', unit: confident ? baseUnit(best.p.id) : 'box' as UnitType, qty: l.qty, unitCost: l.unitPrice,
@@ -296,7 +296,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
                       <div className="grid grid-cols-2 md:grid-cols-12 gap-2 items-end">
                         <Field label="Produit" className="col-span-2 md:col-span-6">
                           <div className="flex gap-1.5">
-                            <Select value={l.productId} onChange={(e) => up(l.key, { productId: e.target.value, unit: baseUnit(e.target.value) })}><option value="">— Choisir —</option>{s.products.map((x) => <option key={x.id} value={x.id}>{productLabel(x)}</option>)}</Select>
+                            <Select value={l.productId} onChange={(e) => up(l.key, { productId: e.target.value, unit: baseUnit(e.target.value) })}><option value="">— Choisir —</option>{s.products.filter((x) => !x.deletedAt || x.id === l.productId).map((x) => <option key={x.id} value={x.id}>{productLabel(x)}</option>)}</Select>
                             {p && can('catalog.edit') && <Button type="button" variant="secondary" title="Modifier ce produit (catégorie, conditionnement, unité de vente…)" onClick={() => setEditProduct(p.id)}><Pencil className="size-4" /></Button>}
                           </div>
                         </Field>

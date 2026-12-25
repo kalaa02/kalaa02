@@ -119,6 +119,7 @@ export function parseJournal(text: string): JournalParsed {
 
 /** Rapproche un nom écrit à la main d'un produit du catalogue (abréviations comprises : « Amoxi » → Amoxicilline). */
 export function matchProduct(products: Product[], written: string): { product?: Product; score: number } {
+  products = products.filter((p) => !p.deletedAt)
   const w = normalize(written).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim()
   if (!w) return { score: 0 }
   const first = w.split(' ')[0]
@@ -143,7 +144,7 @@ const NUMBER_WORDS: Record<string, number> = {
 }
 
 /**
- * Recherche à la caisse avec quantité, tapée ou dictée :
+ * Recherche à la caisse avec quantité tapée :
  * « 2 paracétamol », « paracetamol x3 », « deux plaquettes d'amoxi », « 3 bte doliprane ».
  * Un nombre collé à un mot de dosage (« 500 mg ») reste dans la recherche.
  */

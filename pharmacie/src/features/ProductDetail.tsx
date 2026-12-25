@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, Navigate, useParams } from 'react-router-dom'
 import { ArrowLeft, ArrowLeftRight, Boxes, CalendarClock, History, Lock, Pencil, Power, SlidersHorizontal, TrendingUp, Undo2 } from 'lucide-react'
 import { Badge, Button, Card, CardHeader, Empty, Field, Input, Modal, Select, Table, Tabs, Textarea, cx } from '../components/ui'
 import { AreaChart } from '../components/charts'
@@ -42,7 +42,8 @@ export function ProductDetail() {
   }, [s.sales, p])
 
   const profit30 = useMemo(() => (p ? profitReport(s, todayISO(new Date(Date.now() - 29 * 86400000)), todayISO()).products.find((x) => x.productId === p.id) : undefined), [s, p])
-  if (!p) return <Empty icon={Boxes} title="Produit introuvable" action={<Link to="/produits"><Button variant="secondary">Retour</Button></Link>} />
+  if (p?.mergedInto) return <Navigate to={`/produits/${p.mergedInto}`} replace />
+  if (!p || p.deletedAt) return <Empty icon={Boxes} title="Produit introuvable" action={<Link to="/produits"><Button variant="secondary">Retour</Button></Link>} />
   const st = stockOf(s, p.id)
   const cat = s.categories.find((c) => c.id === p.categoryId)
   const lots = s.lots.filter((l) => l.productId === p.id).sort((a, b) => a.expiryDate.localeCompare(b.expiryDate))
