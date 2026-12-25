@@ -92,9 +92,12 @@ npm run apk   # → android/app/build/outputs/apk/debug/app-debug.apk
 
 * L'APK embarque le code du moment : après une modification, il faut reconstruire et réinstaller l'APK
   (la version web, elle, se met à jour seule).
-* L'APK de test est signé avec la clé de débogage de la machine qui le construit. Un APK construit
-  sur une autre machine ne peut pas remplacer le précédent : il faut désinstaller puis réinstaller
-  (les données reviennent par la synchronisation Firebase).
+* **APK officiel** : construit et signé par GitHub Actions (`.github/workflows/apk-pharmacie.yml`) à chaque
+  modification de main, publié sur https://github.com/kalaa02/kalaa02/releases/download/apk/PharmaFlow.apk.
+  Il remplace la version installée sans désinstaller. La clé de signature n'est jamais dans le dépôt :
+  secrets `ANDROID_KEYSTORE_BASE64` et `ANDROID_KEYSTORE_PASSWORD` (Settings → Secrets and variables → Actions).
+  Gardez une copie de la clé : sans elle, aucun APK ne pourra plus remplacer celui installé.
+* Un APK construit avec `npm run apk` (clé de débogage) ne peut pas remplacer l'APK officiel, et inversement.
 * Ses données locales sont séparées de celles de la version web installée depuis le navigateur.
 
 ## Architecture

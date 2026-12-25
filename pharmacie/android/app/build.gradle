@@ -13,8 +13,9 @@ android {
     defaultConfig {
         applicationId "cd.pharmaflow.app"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 1
-        versionName "1.0"
+        // numéro de version : fourni par GitHub Actions (un APK plus récent remplace le précédent sans désinstaller)
+        versionCode((System.getenv("APK_VERSION_CODE") ?: "100").toInteger())
+        versionName(System.getenv("APK_VERSION_NAME") ?: "1.0")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -22,9 +23,24 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // Clé de signature définitive : jamais dans le dépôt (public). Elle est fournie par les secrets GitHub
+    // (ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD), décodée dans un fichier temporaire par le workflow.
+    def ksFile = System.getenv("ANDROID_KEYSTORE_FILE")
+    signingConfigs {
+        release {
+            if (ksFile) {
+                storeFile file(ksFile)
+                storeType "pkcs12"
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias "pharmaflow"
+                keyPassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         release {
-            minifyEnabled true
+            if (ksFile) signingConfig signingConfigs.release
+            minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
