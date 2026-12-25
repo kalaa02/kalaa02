@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { FileSpreadsheet, Receipt, RotateCcw, Undo2, Printer, ShieldAlert, WifiOff } from 'lucide-react'
+import { FileSpreadsheet, PencilLine, Receipt, RotateCcw, Undo2, Printer, ShieldAlert, WifiOff } from 'lucide-react'
+import { CorrectSaleModal } from './CorrectSale'
 import { TableImport } from './TableImport'
 import { Badge, Button, Card, Confirm, Empty, Field, Input, Modal, PageHeader, Select, Table, Textarea, cx } from '../components/ui'
 import { act, useStore } from '../data/store'
@@ -18,6 +19,7 @@ export function Sales() {
   const [user, setUser] = useState('')
   const selected = s.sales.find((x) => x.id === params.get('id'))
   const [receipt, setReceipt] = useState(false)
+  const [correcting, setCorrecting] = useState(false)
   const [importing, setImporting] = useState(false)
   const [reverse, setReverse] = useState({ open: false, reason: '' })
   const [ret, setRet] = useState({ open: false, productId: '', qty: '1', reason: '', restock: true })
@@ -55,6 +57,8 @@ export function Sales() {
                   <td className="px-4 py-3 space-x-1 whitespace-nowrap">
                     {x.status === 'reversed' && <Badge>annulée</Badge>}
                     {x.reversalOf && <Badge tone="danger">contre-op.</Badge>}
+                    {x.correctedBy && <Badge tone="warning">corrigée</Badge>}
+                    {x.correctionOf && <Badge tone="primary">correction</Badge>}
                     {x.exception && <Badge tone="violet">exception</Badge>}
                     {x.offline && <Badge tone="warning">hors ligne</Badge>}
                     {x.source === 'journal' && <Badge tone="primary">cahier</Badge>}
@@ -105,6 +109,9 @@ export function Sales() {
                 {selected.status === 'validated' && !selected.reversalOf && can('return.validate') && (
                   <Button variant="secondary" size="sm" icon={Undo2} onClick={() => setRet({ open: true, productId: selected.items[0].productId, qty: '1', reason: '', restock: true })}>Retour client</Button>
                 )}
+ {selected.status === 'validated' && !selected.reversalOf && can('sale.edit') && (
+                  <Button size="sm" icon={PencilLine} onClick={() => setCorrecting(true)}>Corriger la vente</Button>
+                )}
                 {selected.status === 'validated' && !selected.reversalOf && can('sale.reverse') && (
                   <Button variant="danger" size="sm" icon={RotateCcw} onClick={() => setReverse({ open: true, reason: '' })}>Annuler la vente</Button>
                 )}
@@ -115,6 +122,7 @@ export function Sales() {
         </Card>
       </div>
 
+      {correcting && selected && <CorrectSaleModal sale={selected} onClose={() => setCorrecting(false)} onDone={(id) => { setCorrecting(false); setParams({ id }) }} />}
       {receipt && selected && <ReceiptModal sale={selected} onClose={() => setReceipt(false)} />}
 
       <Confirm open={reverse.open} onClose={() => setReverse({ open: false, reason: '' })} title="Annuler cette vente ?" danger confirmLabel="Créer la contre-opération" disabled={!reverse.reason.trim()}

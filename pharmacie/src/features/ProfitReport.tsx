@@ -16,7 +16,7 @@ const tone = (n: number) => (n < 0 ? 'text-danger' : 'text-success')
 export function ProfitReport({ from, to, meta }: { from: string; to: string; meta: string[] }) {
   const s = useStore((x) => x)
   const r = useMemo(() => profitReport(s, from, to), [s, from, to])
-  const expenses = useMemo(() => s.expenses.filter((e) => e.status === 'active' && e.date >= from && e.date <= to).reduce((a, e) => a + e.amount, 0), [s.expenses, from, to])
+  const expenses = useMemo(() => s.expenses.filter((e) => e.status === 'active' && !e.paymentId && e.date >= from && e.date <= to).reduce((a, e) => a + e.amount, 0), [s.expenses, from, to])
   const days = r.days.length
   const [grain, setGrain] = useState<Grain>(days > 120 ? 'month' : days > 45 ? 'week' : 'day')
   const g = useMemo(() => groupDays(r.days, grain), [r.days, grain])

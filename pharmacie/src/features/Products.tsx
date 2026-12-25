@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ProductForm } from './ProductForm'
 import { Camera, Check, Download, Eraser, FileSpreadsheet, GitMerge, Lock, Package, PencilLine, Plus, Search, Tags, Trash2 } from 'lucide-react'
-import { CategoryCell, ExpiryCell, FormCell, PackCell, PriceCell, StockCell } from './QuickEdit'
+import { CategoryCell, DiscountCell, ExpiryCell, FormCell, PackCell, PriceCell, PurchaseCell, StockCell } from './QuickEdit'
 import { DeleteProductsModal, MergeProductsModal } from './MergeProducts'
 import { CatalogSettings } from './CatalogSettings'
 import { TableImport } from './TableImport'
@@ -10,24 +10,27 @@ import { ResetStockModal, SelectionBar } from './ResetStock'
 import { CameraScanner } from '../components/CameraScanner'
 import { findByCode } from '../domain/gs1'
 import { getState, toast } from '../data/store'
-import { Badge, Button, Card, cx, Empty, Input, PageHeader, Progress, Select, Table, Tabs } from '../components/ui'
+import { OVERSTOCK_FACTOR, stockLevel } from '../domain/urgency'
+import { Badge, Button, Card, UrgencyBadge, UrgencyLegend, cx, Empty, Input, PageHeader, Progress, Select, Table, Tabs } from '../components/ui'
 import { useStore } from '../data/store'
-import { productLabel, useCan, useStockMap } from '../data/selectors'
-import { unitTitle, unitWord, describeQty, normalize, unitPrice } from '../domain/rules'
+import { productLabel, useCan, usePurchaseCosts, useStockMap } from '../data/selectors'
+import { unitTitle, unitWord, describeQty, normalize, unitPrice, discountUnitPrice, todayISO } from '../domain/rules'
 import { money } from '../domain/format'
 import type { Product } from '../domain/types'
 import { downloadCsv } from '../utils/export'
 
-type Filter = 'all' | 'rupture' | 'seuil' | 'controle' | 'inactif'
+type Filter = 'all' | 'perime' | 'rupture' | 'peremption' | 'seuil' | 'bientot' | 'surstock' | 'controle' | 'inactif'
 
 export function Products() {
   const s = useStore((x) => x)
   const can = useCan()
   const nav = useNavigate()
   const stock = useStockMap()
+  const costs = usePurchaseCosts()
   const [params] = useSearchParams()
   const [q, setQ] = useState('')
   const [cat, setCat] = useState('')
+  const [depot, setDepot] = useState('')
   const [filter, setFilter] = useState<Filter>((params.get('filtre') as Filter) ?? 'all')
   const [editing, setEditing] = useState<Product | 'new' | null>(null)
   const [importing, setImporting] = useState(false)
@@ -50,13 +53,31 @@ export function Products() {
   const toggle = (id: string) => { const n = new Set(sel); if (n.has(id)) n.delete(id); else n.add(id); setSel(n) }
 
   const live = useMemo(() => s.products.filter((p) => !p.deletedAt), [s.products])
+  // Lots encore en stock : périmés (rouge) ou qui périment bientôt (orange), par produit
+  const lotState = useMemo(() => {
+    const today = todayISO(), limit = todayISO(new Date(Date.now() + s.settings.expiryAlertDays * 86400000))
+    const qty = new Map<string, number>()
+    for (const b of s.balances) if (b.quantityBase > 0) qty.set(b.lotId, (qty.get(b.lotId) ?? 0) + b.quantityBase)
+    const m = new Map<string, { expired: number; soon: number }>()
+    for (const l of s.lots) {
+      if (l.status !== 'active' || !qty.get(l.id)) continue
+      const e = m.get(l.productId) ?? { expired: 0, soon: 0 }
+      if (l.expiryDate < today) e.expired += 1; else if (l.expiryDate <= limit) e.soon += 1
+      m.set(l.productId, e)
+    }
+    return m
+  }, [s.lots, s.balances, s.settings.expiryAlertDays])
   const counts = useMemo(() => ({
     all: live.filter((p) => p.active).length,
+    perime: live.filter((p) => p.active && (lotState.get(p.id)?.expired ?? 0) > 0).length,
+    peremption: live.filter((p) => p.active && (lotState.get(p.id)?.soon ?? 0) > 0).length,
     rupture: live.filter((p) => p.active && (stock.get(p.id) ?? 0) <= 0).length,
     seuil: live.filter((p) => p.active && (stock.get(p.id) ?? 0) > 0 && (stock.get(p.id) ?? 0) <= p.threshold).length,
+    bientot: live.filter((p) => p.active && stockLevel(stock.get(p.id) ?? 0, p.threshold) === 'near_low').length,
+    surstock: live.filter((p) => p.active && stockLevel(stock.get(p.id) ?? 0, p.threshold) === 'overstock').length,
     controle: live.filter((p) => p.controlled).length,
     inactif: live.filter((p) => !p.active).length,
-  }), [live, stock])
+  }), [live, stock, lotState])
 
   const list = useMemo(() => {
     const words = normalize(q).split(/\s+/).filter(Boolean)
@@ -65,19 +86,24 @@ export function Products() {
       if (filter === 'inactif' ? p.active : !p.active) return false
       if (filter === 'rupture' && st > 0) return false
       if (filter === 'seuil' && !(st > 0 && st <= p.threshold)) return false
+      if (filter === 'bientot' && stockLevel(st, p.threshold) !== 'near_low') return false
+      if (filter === 'surstock' && stockLevel(st, p.threshold) !== 'overstock') return false
       if (filter === 'controle' && !p.controlled) return false
+      if (filter === 'perime' && !lotState.get(p.id)?.expired) return false
+      if (filter === 'peremption' && !lotState.get(p.id)?.soon) return false
       if (cat && p.categoryId !== cat) return false
-      const hay = normalize(`${p.name} ${p.dosage} ${p.form} ${p.aliases.join(' ')} ${p.barcodes.join(' ')}`)
+      if (depot && p.supplierId !== depot) return false
+      const hay = normalize(`${p.name} ${p.dosage} ${p.form} ${p.activeIngredient ?? ''} ${p.aliases.join(' ')} ${p.barcodes.join(' ')}`)
       return words.every((w) => hay.includes(w))
     }).sort((a, b) => a.name.localeCompare(b.name))
-  }, [live, stock, q, cat, filter])
+  }, [live, stock, q, cat, depot, filter, lotState])
 
   return (
     <div>
       <PageHeader title="Produits" subtitle={`${counts.all} produits actifs au catalogue`} icon={Package}
         actions={<>
-          <Button variant="secondary" icon={Download} onClick={() => downloadCsv('catalogue', ['Produit', 'Dosage', 'Forme', 'Catégorie', 'Prix unité (FC)', 'Stock vendable', 'Seuil', 'Contrôlé', 'Codes-barres'],
-            list.map((p) => [p.name, p.dosage, p.form, s.categories.find((c) => c.id === p.categoryId)?.name ?? '', p.salePriceBase, stock.get(p.id) ?? 0, p.threshold, p.controlled ? 'oui' : 'non', p.barcodes.join(' ')]))}>Exporter</Button>
+          <Button variant="secondary" icon={Download} onClick={() => downloadCsv('catalogue', ['Produit', 'Dosage', 'Forme', 'Catégorie', 'Prix unité (FC)', 'Prix rabais unité (FC)', 'Prix achat unité (FC)', 'Stock vendable', 'Seuil', 'Contrôlé', 'Codes-barres'],
+            list.map((p) => [p.name, p.dosage, p.form, s.categories.find((c) => c.id === p.categoryId)?.name ?? '', p.salePriceBase, p.discountPriceBase ?? '', costs.get(p.id) || '', stock.get(p.id) ?? 0, p.threshold, p.controlled ? 'oui' : 'non', p.barcodes.join(' ')]))}>Exporter</Button>
           {canReset && <Button variant="secondary" icon={Eraser} onClick={() => setResetting('all')}>Tout le stock à zéro</Button>}
           {can('catalog.edit') && <Button variant="secondary" icon={Tags} onClick={() => setCatalog(true)}>Catégories & conditionnements</Button>}
           {can('catalog.edit') && <Button variant="secondary" icon={FileSpreadsheet} onClick={() => setImporting(true)}>Importer Excel</Button>}
@@ -90,22 +116,31 @@ export function Products() {
         <div className="flex flex-col lg:flex-row gap-3 p-4 border-b border-slate-100">
           <Tabs value={filter} onChange={setFilter} items={[
             { value: 'all', label: 'Tous', count: counts.all },
+            { value: 'perime', label: 'Périmés', count: counts.perime },
             { value: 'rupture', label: 'Ruptures', count: counts.rupture },
+            { value: 'peremption', label: 'Péremption proche', count: counts.peremption },
             { value: 'seuil', label: 'Sous seuil', count: counts.seuil },
+            { value: 'bientot', label: 'Bientôt au seuil', count: counts.bientot },
+            { value: 'surstock', label: 'Surstock', count: counts.surstock },
             { value: 'controle', label: 'Contrôlés', count: counts.controle },
             { value: 'inactif', label: 'Inactifs', count: counts.inactif },
           ]} />
           <div className="flex gap-2 lg:ml-auto">
             <div className="relative flex-1 lg:w-72">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-slate-400" />
-              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Nom, alias, code…" className="pl-9" />
+              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Nom, principe actif, code…" className="pl-9" />
             </div>
             <Select value={cat} onChange={(e) => setCat(e.target.value)} className="!w-auto">
               <option value="">Catégories</option>
               {s.categories.filter((c) => !c.archived).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </Select>
+            {s.products.some((p) => p.supplierId) && <Select value={depot} onChange={(e) => setDepot(e.target.value)} className="!w-auto" aria-label="Dépôt">
+              <option value="">Dépôts</option>
+              {s.suppliers.filter((x) => s.products.some((p) => p.supplierId === x.id)).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </Select>}
           </div>
         </div>
+        <UrgencyLegend className="px-4 py-2 border-b border-slate-100" />
         {editMode && <p className="px-4 py-2.5 text-sm bg-amber-50 text-amber-800 border-b border-amber-100">
           Modification rapide : chaque case est enregistrée quand vous la quittez (ou avec Entrée) ; Échap annule. Un changement de stock crée un ajustement visible dans l'historique.
           Pour un produit sans lot, choisissez d'abord la péremption, puis tapez le stock.</p>}
@@ -117,37 +152,48 @@ export function Products() {
           </SelectionBar>}
           <Table className={editMode ? '[&_td]:!px-2 [&_th]:!px-2 [&_td]:!py-2' : undefined} head={[...(canSelect ? [<input key="all" type="checkbox" className="size-4 accent-primary align-middle" aria-label="Tout sélectionner"
             checked={list.length > 0 && list.every((p) => sel.has(p.id))}
-            onChange={(e) => setSel(e.target.checked ? new Set([...sel, ...list.map((p) => p.id)]) : new Set([...sel].filter((id) => !list.some((p) => p.id === id))))} />] : []), 'Produit', ...(editMode ? ['Forme', 'Conditionnement'] : []), 'Catégorie', 'Prix', ...(editMode ? ['Péremption'] : []), 'Stock vendable', 'Statut']}>
+            onChange={(e) => setSel(e.target.checked ? new Set([...sel, ...list.map((p) => p.id)]) : new Set([...sel].filter((id) => !list.some((p) => p.id === id))))} />] : []), 'Produit', ...(editMode ? ['Forme', 'Conditionnement'] : []), 'Catégorie', 'Prix', ...(editMode ? ['Prix au rabais'] : []), 'Prix d’achat · marge', ...(editMode ? ['Péremption'] : []), 'Stock vendable', 'Statut']}>
             {list.map((p) => {
               const st = stock.get(p.id) ?? 0
               const c = s.categories.find((x) => x.id === p.categoryId)
               const def = (p.units.find((u) => u.isDefaultSaleUnit) ?? p.units[0]).unitType
-              const tone = st <= 0 ? 'danger' : st <= p.threshold ? 'warning' : 'success'
+              const level = stockLevel(st, p.threshold)
+              const tone = ({ out_of_stock: 'purple', low_stock: 'yellow', near_low: 'lime', overstock: 'indigo' } as const)[level as 'out_of_stock'] ?? 'success'
+              const ls = lotState.get(p.id)
               return (
                 <tr key={p.id} className={cx('hover:bg-slate-50', !editMode && 'cursor-pointer')} onClick={() => { if (!editMode) nav(`/produits/${p.id}`) }}>
                   {canSelect && <td className="pl-4 pr-0 py-3 w-8" onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" className="size-4 accent-primary" aria-label={`Sélectionner ${productLabel(p)}`} checked={sel.has(p.id)} onChange={() => toggle(p.id)} /></td>}
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-3">
-                      <span className="grid size-10 place-items-center rounded-xl text-white font-bold text-sm shrink-0" style={{ background: `linear-gradient(135deg, ${c?.color ?? '#16697A'}, #12344D)` }}>{p.name[0]}</span>
+                      {p.photo ? <img src={p.photo} alt="" className="size-10 rounded-xl object-cover shrink-0 ring-1 ring-slate-200" />
+                        : <span className="grid size-10 place-items-center rounded-xl text-white font-bold text-sm shrink-0" style={{ background: `linear-gradient(135deg, ${c?.color ?? '#16697A'}, #12344D)` }}>{p.name[0]}</span>}
                       <div className="min-w-0">
                         <p className={cx('font-medium text-navy flex items-center gap-1.5', editMode && 'hover:underline cursor-pointer')} onClick={() => { if (editMode) nav(`/produits/${p.id}`) }}>{productLabel(p)} {p.controlled && <Lock className="size-3.5 text-violet-500" />}</p>
+                        {!editMode && p.activeIngredient && normalize(p.activeIngredient) !== normalize(p.name) && <p className="text-xs text-violet-700">{p.activeIngredient}</p>}
                         {!editMode && <p className="text-xs text-slate-500">{p.form} · {p.units.map((u) => `${unitTitle(p, u.unitType)}${u.factorToBaseUnit > 1 ? ' ×' + u.factorToBaseUnit : ''}`).join(' / ')}</p>}
                       </div>
                     </div>
                   </td>
                   {editMode && <td className="px-4 py-3"><FormCell s={s} p={p} editable={canCatalog} /></td>}
                   {editMode && <td className="px-4 py-3"><PackCell s={s} p={p} editable={canCatalog} onOther={() => setEditing(p)} onManage={() => setCatalog(true)} /></td>}
-                  <td className="px-4 py-3"><CategoryCell s={s} p={p} editable={editMode && can('catalog.edit')} /></td>
-                  <td className="px-4 py-3 tabular whitespace-nowrap">{editMode ? <PriceCell p={p} unit={def} editable={can('catalog.edit')} /> : p.salePriceBase > 0 ? <><span className="font-semibold text-navy">{money(unitPrice(p, def))}</span><span className="text-xs text-slate-400"> /{unitWord(p, def)}</span></> : <Badge tone="warning">Prix à définir</Badge>}</td>
+                  <td className="px-4 py-3"><CategoryCell s={s} p={p} editable={editMode && can('catalog.edit')} onManage={() => setCatalog(true)} /></td>
+                  <td className="px-4 py-3 tabular whitespace-nowrap">{editMode ? <PriceCell p={p} unit={def} editable={can('catalog.edit')} /> : p.salePriceBase > 0 ? <><span className="font-semibold text-navy">{money(unitPrice(p, def))}</span><span className="text-xs text-slate-400"> /{unitWord(p, def)}</span>
+                    {discountUnitPrice(p, def) > 0 && <span className="block text-xs text-amber-700">rabais {money(discountUnitPrice(p, def))}</span>}</> : <Badge tone="warning">Prix à définir</Badge>}</td>
+                  {editMode && <td className="px-4 py-3"><DiscountCell p={p} unit={def} editable={can('catalog.edit')} /></td>}
+                  <td className="px-4 py-3"><PurchaseCell p={p} unit={def} cost={costs.get(p.id) ?? 0} editable={editMode && can('catalog.edit')} /></td>
                   {editMode && <td className="px-4 py-3"><ExpiryCell s={s} p={p} editable={can('lot.edit') || can('stock.adjust')} pending={pendingExpiry[p.id] ?? ''}
                     setPending={(v) => setPendingExpiry((x) => ({ ...x, [p.id]: v }))} onOpen={() => nav(`/produits/${p.id}`)} /></td>}
                   <td className={cx('px-4 py-3', !editMode && 'w-56')}>
                     {editMode && can('stock.adjust') ? <StockCell s={s} p={p} qty={st} editable pending={pendingExpiry[p.id] ?? ''} onOpen={() => nav(`/produits/${p.id}`)} /> : <>
                     <div className="flex justify-between text-xs mb-1"><span className="font-semibold text-navy tabular">{st} u.</span><span className="text-slate-400">{describeQty(p, st)}</span></div>
-                    <Progress value={(st / Math.max(1, p.threshold * 3)) * 100} tone={tone} /></>}
+                    <Progress value={(st / Math.max(1, p.threshold * OVERSTOCK_FACTOR)) * 100} tone={tone} /></>}
                   </td>
-                  <td className="px-4 py-3"><Badge tone={tone} dot>{st <= 0 ? 'Rupture' : st <= p.threshold ? 'Sous seuil' : 'En stock'}</Badge></td>
+                  <td className="px-4 py-3"><div className="flex flex-col items-start gap-1">
+                    {ls?.expired ? <UrgencyBadge kind="expired">Périmé{ls.expired > 1 ? ` · ${ls.expired} lots` : ''}</UrgencyBadge> : null}
+                    <UrgencyBadge kind={level} />
+                    {ls?.soon ? <UrgencyBadge kind="expiry">Péremption proche{ls.soon > 1 ? ` · ${ls.soon} lots` : ''}</UrgencyBadge> : null}
+                  </div></td>
                 </tr>
               )
             })}

@@ -34,8 +34,18 @@ export interface Product {
   dosage: string
   form: string
   categoryId: string
+  /** principe actif (DCI), ex. « Amoxicilline » */
+  activeIngredient?: string
+  /** dépôt de provenance : fournisseur habituel */
+  supplierId?: string
+  /** petite photo de la boîte (JPEG réduit, data URL) */
+  photo?: string
   /** Prix de vente par unité canonique, en CDF */
   salePriceBase: number
+  /** prix au rabais facultatif (par unité de base) : le vendeur choisit à la caisse le prix normal ou ce prix */
+  discountPriceBase?: number
+  /** prix d'achat de référence (par unité de base), saisi à la main ; sinon celui du dernier lot reçu */
+  purchasePriceBase?: number
   /** Seuil d'alerte en unités canoniques */
   threshold: number
   controlled: boolean
@@ -132,6 +142,8 @@ export interface SaleItem {
   uncoveredBase?: number
   /** prix catalogue au moment de la saisie (ventes reprises du cahier, où le montant écrit fait foi) */
   catalogPrice?: number
+  /** vendu au prix au rabais (catalogPrice = prix normal) */
+  discounted?: boolean
   /** texte lu dans le cahier de caisse */
   rawText?: string
 }
@@ -150,6 +162,10 @@ export interface Sale {
   offline: boolean
   reversalOf?: string
   reversedBy?: string
+  /** vente qui remplace une vente corrigée par le Responsable */
+  correctionOf?: string
+  /** vente de remplacement (cette vente a été corrigée) */
+  correctedBy?: string
   exception?: { justification: string; approvedBy: string }
   /** 'journal' : vente reprise d'un cahier de caisse manuscrit */
   source?: 'pos' | 'journal' | 'import'
@@ -207,8 +223,12 @@ export interface Invoice {
   fromOcr?: boolean
   /** Remise globale en CDF (ex. 5 % Prince Pharma) */
   discount?: number
+  /** Remise saisie en pourcentage (la remise en FC en est déduite automatiquement) */
+  discountPct?: number
   /** Montant déjà réglé à la réception, enregistré comme paiement à la validation */
   paidOnReceipt?: number
+  /** Mode de ce règlement (Espèces, Virement, Chèque) */
+  paidMethod?: string
   notes?: string[]
   importedFrom?: string
 }
@@ -222,6 +242,14 @@ export interface Expense {
   createdBy: string
   createdAt: string
   status: 'active' | 'cancelled'
+  /** Dépense créée par un paiement fournisseur (comptée dans le total des dépenses et sur la page du fournisseur) */
+  supplierId?: string
+  invoiceId?: string
+  paymentId?: string
+  /** Mode de règlement du paiement fournisseur (Espèces, Virement…) */
+  method?: string
+  editedBy?: string
+  editedAt?: string
 }
 
 export interface CashClosure {
@@ -265,7 +293,7 @@ export interface InventorySession {
   deletedBy?: string
 }
 
-export type NotificationType = 'out_of_stock' | 'low_stock' | 'expiry' | 'expired' | 'debt' | 'anomaly'
+export type NotificationType = 'out_of_stock' | 'low_stock' | 'expiry' | 'expired' | 'debt' | 'anomaly' | 'requisition'
 export type Severity = 'info' | 'warning' | 'danger'
 
 export interface AppNotification {
@@ -317,6 +345,8 @@ export interface Settings {
   operatorCanSeeReports: boolean
   defaultSaleLocationId: string
   forecastDays: number
+  /** heure de l'alerte quotidienne de réquisition (« 17:00 ») ; vide = désactivée ; absente = 17:00 */
+  requisitionTime?: string
   /** Formes proposées (Comprimé, Sirop…). Absent : liste par défaut. */
   forms?: string[]
   /** Conditionnements ajoutés par la pharmacie */

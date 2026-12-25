@@ -1,10 +1,11 @@
+import { stockLevel } from '../domain/urgency'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { FileText, Printer, Share2, Sparkles, TrendingDown } from 'lucide-react'
-import { Badge, Button, Card, Empty, Modal, PageHeader, Select, Table, cx } from '../components/ui'
+import { Badge, Button, Card, Empty, Modal, PageHeader, Select, Table, UrgencyBadge, cx } from '../components/ui'
 import { Sparkline } from '../components/charts'
 import { useStore } from '../data/store'
-import { productLabel, soldQty, useStockMap } from '../data/selectors'
+import { productLabel, purchaseCost, soldQty, useStockMap } from '../data/selectors'
 import { describeQty, factorOf, restockSuggestion } from '../domain/rules'
 import { dateFr, money } from '../domain/format'
 
@@ -28,12 +29,13 @@ export function Restock() {
     for (const o of offers.sort((a, b) => a.date.localeCompare(b.date))) bySup.set(o.supplierId, o.cost)
     const best = [...bySup.entries()].sort((a, b) => a[1] - b[1])[0]
     const weekly = Array.from({ length: 6 }, (_, w) => s.sales.filter((x) => { const age = (Date.now() - Date.parse(x.createdAt)) / 86400000; return age >= (5 - w) * 5 && age < (6 - w) * 5 }).reduce((a, x) => a + x.items.filter((i) => i.productId === p.id).reduce((b, i) => b + i.baseQty, 0), 0))
-    return { p, st, sold, ...sug, box, suggestedBoxes, bySup, best, weekly }
+    const refCost = purchaseCost(s, p)
+    return { p, st, sold, ...sug, box, suggestedBoxes, bySup, best, weekly, refCost }
   }).sort((a, b) => b.suggested - a.suggested || (a.daysLeft ?? 999) - (b.daysLeft ?? 999)), [s, stock])
 
   const list = showAll ? rows : rows.filter((r) => r.suggested > 0)
   const chosen = rows.filter((r) => (qty[r.p.id] ?? r.suggestedBoxes) > 0 && (showAll ? qty[r.p.id] !== undefined || r.suggested > 0 : r.suggested > 0))
-  const linesFor = chosen.map((r) => ({ r, boxes: qty[r.p.id] ?? r.suggestedBoxes, cost: r.bySup.get(supplierId) ?? r.best?.[1] ?? 0 }))
+  const linesFor = chosen.map((r) => ({ r, boxes: qty[r.p.id] ?? r.suggestedBoxes, cost: r.bySup.get(supplierId) ?? r.best?.[1] ?? r.refCost }))
   const total = linesFor.reduce((a, l) => a + l.boxes * factorOf(l.r.p, l.r.box.unitType) * l.cost, 0)
   const sup = s.suppliers.find((x) => x.id === supplierId)
 
@@ -54,17 +56,17 @@ export function Restock() {
           <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} className="accent-primary" /> Afficher tout le catalogue</label>
         </div>
         {list.length === 0 ? <Empty icon={Sparkles} title="Aucun besoin détecté" text="Tous les produits sont au-dessus de leur seuil." /> : (
-          <Table head={['Produit', 'Stock', 'Tendance', 'Conso./jour', 'Couverture', 'Meilleur prix', 'À commander']}>
+          <Table head={['Produit', 'Stock', 'Tendance', 'Conso./jour', 'Couverture', 'Prix d’achat', 'À commander', 'Coût']}>
             {list.map((r) => {
               const val = qty[r.p.id] ?? r.suggestedBoxes
               return (
                 <tr key={r.p.id} className="hover:bg-slate-50">
                   <td className="px-4 py-3"><Link to={`/produits/${r.p.id}`} className="font-medium text-navy hover:text-primary">{productLabel(r.p)}</Link><p className="text-xs text-slate-500">seuil {r.p.threshold} u.</p></td>
-                  <td className="px-4 py-3"><Badge tone={r.st <= 0 ? 'danger' : r.st <= r.p.threshold ? 'warning' : 'success'}>{r.st} u.</Badge></td>
+                  <td className="px-4 py-3"><UrgencyBadge kind={stockLevel(r.st, r.p.threshold)}>{r.st} u.</UrgencyBadge></td>
                   <td className="px-4 py-3"><Sparkline values={r.weekly} /></td>
                   <td className="px-4 py-3 tabular text-slate-600">{r.dailyAvg.toFixed(1)}</td>
                   <td className="px-4 py-3">{r.daysLeft === null ? <span className="text-slate-400">—</span> : <span className={cx('font-medium tabular', r.daysLeft < 7 ? 'text-danger' : r.daysLeft < 15 ? 'text-warning' : 'text-slate-600')}>{r.daysLeft} j</span>}</td>
-                  <td className="px-4 py-3 text-xs">{r.best ? <><p className="font-semibold text-navy tabular">{money(r.best[1])}/u.</p><p className="text-slate-500 truncate max-w-40">{s.suppliers.find((x) => x.id === r.best![0])?.name}</p>{r.bySup.size > 1 && <Badge tone="primary" className="mt-1">{r.bySup.size} fournisseurs</Badge>}</> : <span className="text-slate-400">Historique insuffisant</span>}</td>
+                  <td className="px-4 py-3 text-xs">{r.best ? <><p className="font-semibold text-navy tabular">{money(r.best[1])}/u.</p><p className="text-slate-500 truncate max-w-40">{s.suppliers.find((x) => x.id === r.best![0])?.name}</p>{r.bySup.size > 1 && <Badge tone="primary" className="mt-1">{r.bySup.size} fournisseurs</Badge>}</> : r.refCost > 0 ? <><p className="font-semibold text-navy tabular">{money(r.refCost)}/u.</p><p className="text-slate-500">prix d'achat connu</p></> : <span className="text-slate-400">Prix d'achat inconnu</span>}</td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2">
                       <input type="number" min={0} value={val} onChange={(e) => setQty((q) => ({ ...q, [r.p.id]: Math.max(0, parseInt(e.target.value) || 0) }))}
@@ -73,6 +75,7 @@ export function Restock() {
                     </div>
                     {val > 0 && <p className="text-[10px] text-slate-400 mt-0.5">= {describeQty(r.p, val * r.box.factorToBaseUnit)}</p>}
                   </td>
+                  <td className="px-4 py-3 tabular text-sm text-navy whitespace-nowrap">{(() => { const c = r.bySup.get(supplierId) ?? r.best?.[1] ?? r.refCost; return val > 0 && c > 0 ? money(val * r.box.factorToBaseUnit * c) : '—' })()}</td>
                 </tr>
               )
             })}

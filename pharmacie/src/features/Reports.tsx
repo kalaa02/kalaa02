@@ -42,7 +42,7 @@ export function Reports() {
     const ca = series.reduce((a, x) => a + x.total, 0)
     const margin = series.reduce((a, x) => a + x.margin, 0)
     const count = sales.filter((x) => !x.reversalOf).length
-    const exps = s.expenses.filter((e) => e.status === 'active' && e.date >= from && e.date <= to)
+    const exps = s.expenses.filter((e) => e.status === 'active' && !e.paymentId && e.date >= from && e.date <= to)
     const expTotal = exps.reduce((a, e) => a + e.amount, 0)
     const byCat = new Map<string, number>()
     for (const e of exps) byCat.set(e.category, (byCat.get(e.category) ?? 0) + e.amount)

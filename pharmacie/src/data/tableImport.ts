@@ -7,7 +7,8 @@ import type { AppState, Product, ProductUnit, UnitType } from '../domain/types'
 import { DomainError, EXPENSE_CATEGORIES, dayOf, normalize, similarity, todayISO } from '../domain/rules'
 import { uid } from '../domain/format'
 import { matchProduct } from '../domain/journalText'
-import { addExpense, addOpeningStock, can, createJournalSale, previewSale, saveProduct, updateLotInfo, validateInvoice, type Ctx, type JournalLine } from './services'
+import { suggestCategory } from '../domain/productAssist'
+import { addExpense, addOpeningStock, can, createJournalSale, previewSale, saveProduct, saveSupplier, setDiscountPrice, setPurchasePrice, updateLotInfo, validateInvoice, type Ctx, type JournalLine } from './services'
 import { findProductByName, guessForm, importInvoices, type ImportInvoice } from './importInvoices'
 
 export type TableKind = 'products' | 'sales' | 'invoices' | 'expenses'
@@ -23,10 +24,12 @@ export const KINDS: Record<TableKind, { label: string; text: string; fields: Fie
     label: 'Produits', text: 'Catalogue : nom, prix de vente, conditionnement, code-barres, stock actuel et sa date de péremption (une ligne par date si plusieurs).',
     fields: [
       F('name', 'Produit', ['produit', 'designation', 'article', 'libelle', 'nom', 'medicament', 'nom du produit', 'description', 'item'], { required: true }),
+      F('ingredient', 'Principe actif', ['principe actif', 'dci', 'molecule', 'substance active', 'generique']),
       F('dosage', 'Dosage', ['dosage', 'dose']),
       F('form', 'Forme', ['forme', 'presentation']),
       F('category', 'Catégorie', ['categorie', 'famille', 'rayon', 'classe']),
-      F('price', 'Prix de vente', ['prix de vente', 'pv', 'prix vente', 'prix public', 'prix', 'p v', 'tarif'], { not: ['achat', 'revient'] }),
+      F('price', 'Prix de vente', ['prix de vente', 'pv', 'prix vente', 'prix public', 'prix', 'p v', 'tarif'], { not: ['achat', 'revient', 'reduit', 'rabais', 'remise'] }),
+      F('discount', 'Prix réduit', ['prix reduit', 'prix au rabais', 'prix rabais', 'prix remise', 'prix promo']),
       F('saleUnit', 'Vendu à la', ['vendu a la', 'unite de vente', 'unite', 'conditionnement'], { hint: 'boîte, plaquette ou unité', not: ['par', 'stock'] }),
       F('perBox', 'Unités par boîte', ['unites par boite', 'par boite', 'comprimes par boite', 'nb par boite', 'contenance', 'qte par boite']),
       F('perBlister', 'Unités par plaquette', ['unites par plaquette', 'par plaquette', 'comprimes par plaquette']),
@@ -36,6 +39,7 @@ export const KINDS: Record<TableKind, { label: string; text: string; fields: Fie
       F('stockUnit', 'Stock compté en', ['unite du stock', 'stock en', 'compte en']),
       F('expiry', 'Péremption', ['peremption', 'date de peremption', 'expiration', 'date exp', 'exp', 'dlu', 'perime le']),
       F('cost', "Prix d'achat", ["prix d'achat", 'prix achat', 'pa', 'cout', 'prix de revient', 'p a']),
+      F('depot', 'Dépôt', ['depot', 'depot de provenance', 'provenance', 'fournisseur', 'grossiste']),
     ],
   },
   sales: {
@@ -58,9 +62,13 @@ export const KINDS: Record<TableKind, { label: string; text: string; fields: Fie
       F('name', 'Produit', ['produit', 'designation', 'article', 'libelle', 'nom', 'medicament', 'description', 'item'], { required: true }),
       F('qty', 'Quantité', ['quantite', 'qte', 'nombre', 'nb', 'qty', 'quantite livree'], { required: true }),
       F('unitPrice', "Prix d'achat unitaire", ['prix unitaire', 'pu', "prix d'achat", 'prix achat', 'prix', 'p u', 'pa']),
-      F('amount', 'Montant ligne', ['montant', 'total', 'montant total', 'prix total', 'total ligne']),
+      F('amount', 'Montant ligne', ['montant', 'total', 'montant total', 'prix total', 'total ligne', 'montant ligne'], { not: ['facture', 'ttc', 'payer', 'remise', 'tva'] }),
       F('expiry', 'Péremption', ['peremption', 'date de peremption', 'expiration', 'date exp', 'exp', 'dlu']),
       F('batch', 'N° de lot', ['lot', 'n lot', 'numero de lot', 'batch', 'no lot']),
+      F('discountPct', 'Remise %', ['remise pct', 'pct remise', 'taux remise', 'taux de remise', 'remise en pct', 'pourcentage remise', 'remise pourcentage'], { hint: 'par facture' }),
+      F('discountAmount', 'Remise (FC)', ['remise', 'montant remise', 'remise fc', 'remise montant', 'escompte'], { not: ['pct', 'taux', 'pourcentage'], hint: 'par facture' }),
+      F('vat', 'TVA %', ['tva', 'tva pct', 'taux tva', 'taux de tva', 'tva en pct'], { not: ['montant'], hint: 'par facture' }),
+      F('total', 'Total facture', ['total facture', 'net a payer', 'montant facture', 'total net', 'total ttc', 'net facture', 'montant a payer'], { hint: 'par facture, pour contrôle' }),
     ],
   },
   expenses: {
@@ -75,7 +83,7 @@ export const KINDS: Record<TableKind, { label: string; text: string; fields: Fie
 }
 
 // ---------- Lecture des valeurs ----------
-const key = (v: unknown) => normalize(String(v ?? '')).replace(/[^a-z0-9']+/g, ' ').trim()
+const key = (v: unknown) => normalize(String(v ?? '')).replace(/%/g, ' pct ').replace(/[^a-z0-9']+/g, ' ').trim()
 export const cellText = (v: Cell) => (v instanceof Date ? v.toISOString().slice(0, 10) : v == null ? '' : String(v).trim())
 
 /** « 1 234,50 FC », « 1.234,50 », « 1,234.50 », « 12,5 », 1500 → nombre (NaN si vide/illisible) */
@@ -175,6 +183,8 @@ export function guessKind(headers: Cell[], preferred?: TableKind): TableKind | u
 // ---------- Aperçu ----------
 export type RowStatus = 'ok' | 'warn' | 'error'
 export interface PreviewRow {
+  /** feuille Excel d'origine (import de plusieurs feuilles) */
+  sheet?: string
   line: number // numéro de ligne dans le tableau (comme dans Excel)
   status: RowStatus
   messages: string[]
@@ -417,6 +427,30 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
         const cost = parseAmount(v.cost)
         addOpeningStock(s, ctx, { productId: p.id, quantityBase: r.qty * factor, expiryDate: r.expiry, purchasePriceBase: cost > 0 ? cost / factor : 0, locationId: opts.locationId })
       }
+      // Colonnes du fichier « Saisie Excel Médicaments » : principe actif, dépôt de provenance, prix réduit
+      if (cellText(v.ingredient) && can(s, ctx.actor, 'catalog.edit')) p.activeIngredient = cellText(v.ingredient)
+      const depot = cellText(v.depot)
+      if (depot && can(s, ctx.actor, 'catalog.edit')) {
+        let sup = s.suppliers.find((x) => normalize(x.name) === normalize(depot)) ?? s.suppliers.find((x) => similarity(normalize(x.name), normalize(depot)) > 0.85)
+        if (!sup) sup = saveSupplier(s, ctx, { name: depot, phone: '' })
+        p.supplierId = sup.id
+      }
+      if (r.isNew && !cellText(v.category)) { const cid = suggestCategory(s, p.name, p.activeIngredient ?? '', p.id); if (cid) p.categoryId = cid }
+      const red = parseAmount(v.discount)
+      if (red > 0 && can(s, ctx.actor, 'catalog.edit')) {
+        const du = (saleUnit && p.units.find((u) => u.unitType === saleUnit)) || p.units.find((u) => u.isDefaultSaleUnit) || p.units[0]
+        const base = Math.round((red / du.factorToBaseUnit) * 10000) / 10000
+        if (base < p.salePriceBase) setDiscountPrice(s, ctx, p.id, base)
+        else res.detail.push(`${p.name} : prix réduit ignoré (pas inférieur au prix de vente).`)
+      }
+      // Prix d'achat : gardé comme prix de référence (marge, réquisition), même sans stock importé
+      const cost = parseAmount(v.cost)
+      if (cost > 0 && can(s, ctx.actor, 'catalog.edit')) {
+        const su = parseUnit(v.stockUnit)
+        const unit = su && p.units.some((u) => u.unitType === su) ? su : p.units.some((u) => u.unitType === 'box') ? 'box' : p.units[0].unitType
+        const base = Math.round((cost / p.units.find((u) => u.unitType === unit)!.factorToBaseUnit) * 100) / 100
+        if (p.purchasePriceBase !== base) setPurchasePrice(s, ctx, p.id, base)
+      }
     }
     res.detail.push(`${res.created} produit(s) créé(s), ${res.updated} mis à jour.`)
   }
@@ -437,6 +471,13 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
       const number = cellText(r.v.number).replace(/\.0$/, '') || `IMP-${r.date!.replace(/-/g, '')}`
       const k = `${normalize(supplier)}|${number}`
       if (!invs.has(k)) invs.set(k, { supplier, number, date: r.date!, lines: [], declaredTotal: null })
+      const inv = invs.get(k)!
+      // Remise, TVA et total : valeurs de la facture, répétées sur chaque ligne ou écrites sur une seule
+      const pct = parseAmount(r.v.discountPct), disc = parseAmount(r.v.discountAmount), vat = parseAmount(r.v.vat), tot = parseAmount(r.v.total)
+      if (pct > 0 && !inv.discountPct) inv.discountPct = pct < 1 ? pct * 100 : pct
+      if (disc > 0 && !inv.discountAmount) inv.discountAmount = disc
+      if (vat > 0 && !inv.vatPct) inv.vatPct = vat < 1 ? vat * 100 : vat
+      if (tot > 0 && !inv.declaredTotal) inv.declaredTotal = tot
       const p = r.productId ? s.products.find((x) => x.id === r.productId) : undefined
       // Quantités converties dans l'unité de base du produit (ex. 2 boîtes de 30 → 60 unités)
       const factor = p && r.unit ? p.units.find((u) => u.unitType === r.unit)?.factorToBaseUnit ?? 1 : 1
@@ -471,11 +512,11 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
 // ---------- Modèles à télécharger ----------
 export const TEMPLATES: Record<TableKind, { headers: string[]; rows: (string | number)[][] }> = {
   products: {
-    headers: ['Produit', 'Dosage', 'Forme', 'Catégorie', 'Prix de vente', 'Vendu à la', 'Unités par boîte', 'Unités par plaquette', 'Code-barres', 'Stock actuel', 'Stock compté en', 'Péremption', "Prix d'achat"],
+    headers: ['Produit', 'Principe actif', 'Dosage', 'Forme', 'Catégorie', 'Prix de vente', 'Prix réduit', 'Vendu à la', 'Unités par boîte', 'Unités par plaquette', 'Code-barres', 'Stock actuel', 'Stock compté en', 'Péremption', "Prix d'achat", 'Dépôt'],
     rows: [
-      ['Paracétamol', '500 mg', 'Comprimé', 'Antalgiques', 500, 'plaquette', 100, 10, '', 5, 'boîte', '31/12/2027', 3500],
-      ['Paracétamol', '500 mg', 'Comprimé', 'Antalgiques', 500, 'plaquette', 100, 10, '', 3, 'boîte', '30/06/2028', 3500],
-      ['Sirop contre la toux', '125 ml', 'Sirop', '', 4500, 'unité', '', '', '', 12, 'unité', '06/2027', 3000],
+      ['Paracétamol', 'Paracétamol', '500 mg', 'Comprimé', 'Antalgiques', 500, 450, 'plaquette', 100, 10, '', 5, 'boîte', '31/12/2027', 3500, 'Grossiste A'],
+      ['Paracétamol', 'Paracétamol', '500 mg', 'Comprimé', 'Antalgiques', 500, 450, 'plaquette', 100, 10, '', 3, 'boîte', '30/06/2028', 3500, 'Grossiste A'],
+      ['Sirop contre la toux', 'Carbocistéine', '125 ml', 'Sirop', '', 4500, '', 'unité', '', '', '', 12, 'unité', '06/2027', 3000, ''],
     ],
   },
   sales: {
@@ -483,8 +524,12 @@ export const TEMPLATES: Record<TableKind, { headers: string[]; rows: (string | n
     rows: [['10/12/2026', 'Paracétamol 500 mg', 2, 'plaquette', 1000], ['10/12/2026', 'Sirop contre la toux', 1, 'unité', 4500]],
   },
   invoices: {
-    headers: ['Fournisseur', 'N° facture', 'Date facture', 'Produit', 'Quantité', "Prix d'achat unitaire", 'Montant ligne', 'Péremption', 'N° de lot'],
-    rows: [['Grossiste A', 'FA-001', '09/12/2026', 'Paracétamol 500 mg', 10, 3500, 35000, '31/12/2027', 'L123'], ['Grossiste A', 'FA-001', '09/12/2026', 'Sirop contre la toux', 6, 3000, 18000, '06/2027', '']],
+    headers: ['Fournisseur', 'N° facture', 'Date facture', 'Produit', 'Quantité', "Prix d'achat unitaire", 'Montant ligne', 'Péremption', 'N° de lot', 'Remise %', 'TVA %', 'Total facture'],
+    rows: [
+      ['Grossiste A', 'FA-001', '09/12/2026', 'Paracétamol 500 mg', 10, 3500, 35000, '31/12/2027', 'L123', 5, '', 50350],
+      ['Grossiste A', 'FA-001', '09/12/2026', 'Sirop contre la toux', 6, 3000, 18000, '06/2027', '', '', '', ''],
+      ['Grossiste B', 'B-778', '10/12/2026', 'Amoxicilline 500 mg', 4, 9000, 36000, '30/09/2027', 'AMX9', '', 16, 41760],
+    ],
   },
   expenses: {
     headers: ['Date', 'Montant', 'Motif', 'Catégorie'],
@@ -495,4 +540,64 @@ export const TEMPLATES: Record<TableKind, { headers: string[]; rows: (string | n
 /** Lots actifs (non archivés) ayant du stock. */
 function activeLotsOf(s: AppState, productId: string) {
   return s.lots.filter((l) => l.productId === productId && l.status === 'active' && s.balances.some((b) => b.lotId === l.id && b.quantityBase > 0))
+}
+
+// ---------- Contrôle des factures avant import ----------
+export interface InvoiceCheck { key: string; supplier: string; number: string; date: string; lines: number; gross: number; discount: number; vatPct: number; total: number; declared: number; diff: number }
+
+/** Regroupe les lignes par facture (fournisseur + n°) et calcule : brut − remise + TVA = total, comparé au total écrit. */
+export function invoiceChecks(rows: PreviewRow[]): InvoiceCheck[] {
+  const m = new Map<string, InvoiceCheck>()
+  for (const r of rows) {
+    if (!r.include || r.status === 'error') continue
+    const supplier = cellText(r.v.supplier), number = cellText(r.v.number).replace(/\.0$/, '') || `IMP-${(r.date ?? '').replace(/-/g, '')}`
+    const k = `${normalize(supplier)}|${number}`
+    const c = m.get(k) ?? { key: k, supplier, number, date: r.date ?? '', lines: 0, gross: 0, discount: 0, vatPct: 0, total: 0, declared: 0, diff: 0 }
+    c.lines++; c.gross += (r.qty ?? 0) * (r.unitPrice ?? 0)
+    const pct = parseAmount(r.v.discountPct), disc = parseAmount(r.v.discountAmount), vat = parseAmount(r.v.vat), tot = parseAmount(r.v.total)
+    if (pct > 0 && !c.discount && !(c as InvoiceCheck & { pct?: number }).pct) (c as InvoiceCheck & { pct?: number }).pct = pct < 1 ? pct * 100 : pct
+    if (disc > 0 && !c.discount) c.discount = disc
+    if (vat > 0 && !c.vatPct) c.vatPct = vat < 1 ? vat * 100 : vat
+    if (tot > 0 && !c.declared) c.declared = tot
+    m.set(k, c)
+  }
+  return [...m.values()].map((c) => {
+    const pct = (c as InvoiceCheck & { pct?: number }).pct ?? 0
+    const discount = c.discount || Math.round(c.gross * pct) / 100
+    const total = Math.round((c.gross - discount) * (1 + c.vatPct / 100) * 100) / 100
+    return { ...c, discount, total, diff: c.declared ? Math.round((c.declared - total) * 100) / 100 : 0 }
+  })
+}
+
+// ---------- Modalités du fichier à importer ----------
+export const FORMAT_RULES: Record<TableKind, string[]> = {
+  products: [
+    'Une ligne par produit. Si un produit a plusieurs dates de péremption, une ligne par date (même nom, même dosage).',
+    'Obligatoire : Produit. Le reste peut être complété plus tard.',
+    'Prix en francs, sans « FC » ni espace obligatoire (1500 ou 1 500). Prix de vente et prix réduit pour l’unité « Vendu à la ».',
+    'Vendu à la / Stock compté en : boîte, plaquette ou unité.',
+    'Péremption : JJ/MM/AAAA ou MM/AAAA (fin du mois).',
+    'Prix d’achat : pour l’unité « Stock compté en » (sinon la boîte). Il devient le prix d’achat de référence (marge, réquisition).',
+    'Dépôt : nom du fournisseur habituel (créé s’il n’existe pas). Principe actif : DCI (ex. Amoxicilline). Catégorie vide : proposée automatiquement.',
+  ],
+  sales: [
+    'Une ligne par produit vendu. Obligatoire : Date et Produit.',
+    'Date au format JJ/MM/AAAA. Une vente est créée par jour.',
+    'Montant de la ligne en francs ; s’il manque, le prix du catalogue est utilisé.',
+  ],
+  invoices: [
+    'Une ligne par produit facturé. Les lignes d’une même facture ont le même Fournisseur et le même N° facture.',
+    'Plusieurs factures dans un même fichier : c’est possible, elles sont séparées par le Fournisseur et le N° facture. Plusieurs feuilles : cochez « Toutes les feuilles ».',
+    'Obligatoire : Fournisseur, Produit, Quantité, et Prix d’achat unitaire ou Montant ligne.',
+    'Remise % ou Remise (FC), TVA % et Total facture : valeurs de la facture, sur la première ligne de la facture ou répétées sur chaque ligne.',
+    'Calcul : total des lignes − remise, puis + TVA. Le résultat est comparé au « Total facture » : les écarts sont affichés avant l’import.',
+    'La TVA est ajoutée au prix d’achat de chaque produit (coût réel).',
+    'Dates JJ/MM/AAAA ; péremption JJ/MM/AAAA ou MM/AAAA. Sans péremption, la facture reste en brouillon à compléter.',
+    'Une facture déjà enregistrée (même fournisseur et même n°) est ignorée.',
+  ],
+  expenses: [
+    'Une ligne par sortie de caisse. Obligatoire : Date, Montant et Motif (ou Catégorie).',
+    `Catégories reconnues : ${EXPENSE_CATEGORIES.join(', ')}. Autre catégorie : « Divers ».`,
+    'Les sorties « Achat ville » sont comparées chaque jour aux factures reçues (Achats → Achat ville).',
+  ],
 }

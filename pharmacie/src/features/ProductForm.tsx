@@ -1,10 +1,13 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { AlertTriangle, Boxes, CalendarClock, Camera, ChevronDown, Lock, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, Boxes, CalendarClock, Camera, ChevronDown, ImagePlus, Lock, Plus, ScanText, Trash2, X } from 'lucide-react'
+import { useEffect, useRef } from 'react'
+import { parseBoxText, sameIngredient, shrinkPhoto, suggestCategory } from '../domain/productAssist'
+import { SupplierModal } from './Purchasing'
 import { Button, Field, Input, Modal, Select, cx } from '../components/ui'
 import { CameraScanner } from '../components/CameraScanner'
 import { act, getState, useStore } from '../data/store'
-import { addOpeningStock, findDuplicates, saveCatalogLists, saveCategory, saveProduct, setSellableStock, updateLotInfo, type ProductInput } from '../data/services'
+import { addOpeningStock, findDuplicates, saveCatalogLists, saveCategory, saveProduct, setDiscountPrice, setSellableStock, updateLotInfo, type ProductInput } from '../data/services'
 import { LotInfoModal } from './ProductDetail'
 import { productLabel, useCan } from '../data/selectors'
 import { CATEGORY_COLORS, DEFAULT_FORMS, describeQty, isExpired, sellableQty, suggestUnitName, unitTitle, unitWord } from '../domain/rules'
@@ -61,9 +64,10 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   const fresh = () => ({
     name: initialName ?? '', dosage: '', form: forms[0] ?? 'Comprimé', unitName: suggestUnitName(forms[0] ?? 'Comprimé'), categoryId: cats.find((c) => c.name === 'À classer')?.id ?? cats[0]?.id ?? s.categories[0].id,
     threshold: 0, controlled: false, barcodes: [initialBarcode ? productCode(initialBarcode) : ''], aliases: [] as string[],
+    activeIngredient: '', supplierId: '', photo: '',
   })
   const [f, setF] = useState(() => product
-    ? { name: product.name, dosage: product.dosage, form: product.form, unitName: product.unitName ?? '', categoryId: product.categoryId, threshold: product.threshold, controlled: product.controlled, barcodes: product.barcodes.length ? [...product.barcodes] : [''], aliases: [...product.aliases] }
+    ? { name: product.name, dosage: product.dosage, form: product.form, unitName: product.unitName ?? '', categoryId: product.categoryId, threshold: product.threshold, controlled: product.controlled, barcodes: product.barcodes.length ? [...product.barcodes] : [''], aliases: [...product.aliases], activeIngredient: product.activeIngredient ?? '', supplierId: product.supplierId ?? '', photo: product.photo ?? '' }
     : fresh())
   const [pk, setPk] = useState<PackState>(() => detectPack(product?.units ?? [{ unitType: 'box', factorToBaseUnit: 30, isDefaultSaleUnit: false }, { unitType: 'blister', factorToBaseUnit: 10, isDefaultSaleUnit: true }, { unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: false }]))
   const [defUnit, setDefUnit] = useState<UnitType>(() => (product?.units.find((u) => u.isDefaultSaleUnit) ?? product?.units[0])?.unitType ?? 'blister')
@@ -77,6 +81,10 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   const pu = units.some((u) => u.unitType === priceUnit) ? priceUnit : def
   const [price, setPrice] = useState(() => (product?.salePriceBase ? String(Math.round(product.salePriceBase * (product.units.find((u) => u.unitType === def)?.factorToBaseUnit ?? 1))) : ''))
   const salePriceBase = num(price) / factor(pu)
+  // Prix au rabais facultatif, saisi pour la même unité que le prix normal
+  const [disc, setDisc] = useState(() => (product?.discountPriceBase ? String(Math.round(product.discountPriceBase * (product.units.find((u) => u.unitType === def)?.factorToBaseUnit ?? 1))) : ''))
+  const discBase = num(disc) / factor(pu)
+  const discError = num(disc) > 0 && num(price) > 0 && discBase >= salePriceBase ? 'Le prix au rabais doit être inférieur au prix normal.' : ''
 
   // Stock déjà en rayon (nouveau produit uniquement)
   // à la création : le droit de créer le produit suffit pour saisir son stock de départ et ses péremptions
@@ -140,18 +148,50 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
     return `Péremption ${dateFr(g.expiry)}${g.batch ? ` · lot ${g.batch}` : ''}${countBox ? ' · +1' : ''}`
   }
   const up = (patch: Partial<typeof f>) => setF((x) => ({ ...x, ...patch }))
+  // Catégorie proposée automatiquement (tant que l'utilisateur ne l'a pas choisie lui-même)
+  const [catAuto, setCatAuto] = useState(false)
+  const [catTouched, setCatTouched] = useState(!!product && !s.categories.find((c) => c.id === product.categoryId)?.name.toLowerCase().includes('classer'))
+  useEffect(() => {
+    if (catTouched || newCat !== null) return
+    const t = setTimeout(() => { const id = suggestCategory(getState(), f.name, f.activeIngredient, product?.id); if (id && id !== f.categoryId) { up({ categoryId: id }); setCatAuto(true) } }, 400)
+    return () => clearTimeout(t)
+  }, [f.name, f.activeIngredient, catTouched, newCat]) // eslint-disable-line react-hooks/exhaustive-deps
+  const twins = useMemo(() => sameIngredient(getState(), f.activeIngredient, product?.id), [f.activeIngredient, product?.id])
+  const [newSup, setNewSup] = useState(false)
+  // Photo de la boîte et lecture du texte (nom, dosage, péremption, lot)
+  const photoInput = useRef<HTMLInputElement>(null)
+  const readInput = useRef<HTMLInputElement>(null)
+  const [reading, setReading] = useState<string | null>(null)
+  const onPhoto = async (file?: File) => { if (!file) return; try { up({ photo: await shrinkPhoto(file) }) } catch { toast('Photo illisible.', 'danger') } }
+  const onRead = async (file?: File) => {
+    if (!file) return
+    setReading('Lecture de la boîte…')
+    try {
+      const { createWorker } = await import('tesseract.js')
+      const w = await createWorker(['fra', 'eng'], 1, { logger: (m: { status: string; progress: number }) => setReading(/recogn/.test(m.status) ? `Lecture… ${Math.round(m.progress * 100)} %` : 'Préparation du lecteur (1re fois : téléchargement)…') })
+      const { data } = await w.recognize(file)
+      await w.terminate()
+      const r = parseBoxText(data.text)
+      if (!f.photo) up({ photo: await shrinkPhoto(file) })
+      if (r.name && !f.name.trim()) up({ name: r.name })
+      if (r.dosage && !f.dosage.trim()) up({ dosage: r.dosage })
+      if (r.expiry && canStock) setStock((st) => ({ ...st, rows: st.rows.map((x, k) => (k === 0 && !x.expiry ? { ...x, expiry: r.expiry, batch: x.batch || r.batch } : x)) }))
+      toast(r.name || r.dosage || r.expiry ? `Lu : ${[r.name, r.dosage, r.expiry && `exp. ${dateFr(r.expiry)}`, r.batch && `lot ${r.batch}`].filter(Boolean).join(' · ')}` : 'Texte non reconnu : rapprochez la boîte, bonne lumière.', r.name || r.expiry ? 'success' : 'danger')
+    } catch { toast('Lecture impossible (connexion nécessaire la 1re fois).', 'danger') } finally { setReading(null) }
+  }
   const dups = useMemo(() => (f.name.length > 2 || f.barcodes.some((b) => b.trim().length >= 6) ? findDuplicates(getState(), `${f.name} ${f.dosage}`, f.barcodes.filter(Boolean), product?.id) : []), [f.name, f.dosage, f.barcodes, product?.id])
 
   const stockError = canStock && stockRows.some((x) => x.qty && !x.expiry) ? 'Indiquez la date de péremption.' : ''
-  const invalid = !f.name.trim() || (dups.length > 0 && !product && !ack) || !!stockError || !!fixError || (newCat !== null && !newCat.trim())
+  const invalid = !f.name.trim() || (dups.length > 0 && !product && !ack) || !!stockError || !!fixError || !!discError || (newCat !== null && !newCat.trim())
 
   const save = (again: boolean) => {
-    const input: ProductInput = { ...f, name: f.name.trim(), salePriceBase: Math.round(salePriceBase * 10000) / 10000, units, barcodes: f.barcodes, aliases: f.aliases.map((a) => a.trim()).filter(Boolean) }
+    const input: ProductInput = { ...f, activeIngredient: f.activeIngredient.trim() || undefined, supplierId: f.supplierId || undefined, photo: f.photo || undefined, name: f.name.trim(), salePriceBase: Math.round(salePriceBase * 10000) / 10000, units, barcodes: f.barcodes, aliases: f.aliases.map((a) => a.trim()).filter(Boolean) }
     const p = act((d, c) => {
       if (newCat?.trim()) input.categoryId = saveCategory(d, c, { name: newCat, color: CATEGORY_COLORS[d.categories.length % CATEGORY_COLORS.length] }).id
       const fl = d.settings.forms ?? DEFAULT_FORMS
       if (input.form && !fl.includes(input.form) && can('catalog.edit')) saveCatalogLists(d, c, { forms: [...fl, input.form] })
       const saved = saveProduct(d, c, input, product?.id)
+      setDiscountPrice(d, c, saved.id, discBase > 0 ? Math.round(discBase * 10000) / 10000 : 0)
       if (canFix) for (const { l, target } of targets)
         setSellableStock(d, c, { productId: saved.id, locationId: l.id, targetBase: target, reason: fixInfo.reason || 'Correction depuis la fiche produit', expiryDate: fixInfo.expiry || undefined })
       if (canStock) for (const x of stockRows) if (x.base > 0)
@@ -189,6 +229,39 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
         <div className="grid sm:grid-cols-[1fr_140px] gap-3">
           <Field label="Nom du produit"><Input id="pf-name" value={f.name} onChange={(e) => up({ name: e.target.value })} placeholder="Ex. : Paracétamol" autoFocus /></Field>
           <Field label="Dosage"><Input value={f.dosage} onChange={(e) => up({ dosage: e.target.value })} placeholder="500 mg" /></Field>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {f.photo && <span className="relative"><img src={f.photo} alt="Photo du produit" className="size-14 rounded-xl object-cover ring-1 ring-slate-200" /><button type="button" aria-label="Retirer la photo" onClick={() => up({ photo: '' })} className="absolute -right-1.5 -top-1.5 grid size-5 place-items-center rounded-full bg-white text-danger shadow ring-1 ring-slate-200"><X className="size-3" /></button></span>}
+          <Button type="button" size="sm" variant="secondary" icon={ScanText} disabled={!!reading} onClick={() => readInput.current?.click()} title="Photo de la boîte : remplit le nom, le dosage, la péremption et le lot">{reading ?? 'Lire la boîte'}</Button>
+          <Button type="button" size="sm" variant="secondary" icon={ImagePlus} onClick={() => photoInput.current?.click()}>{f.photo ? 'Changer la photo' : 'Photo'}</Button>
+          <input ref={readInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { void onRead(e.target.files?.[0]); e.target.value = '' }} />
+          <input ref={photoInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { void onPhoto(e.target.files?.[0]); e.target.value = '' }} />
+        </div>
+        <div className="grid sm:grid-cols-3 gap-3">
+          <Field label="Principe actif" hint={twins.length ? undefined : 'DCI, ex. Amoxicilline'}>
+            <Input value={f.activeIngredient} onChange={(e) => up({ activeIngredient: e.target.value })} placeholder="Ex. : Amoxicilline" list="pf-ingredients" />
+            <datalist id="pf-ingredients">{[...new Set(s.products.map((x) => x.activeIngredient).filter(Boolean))].map((x) => <option key={x} value={x} />)}</datalist>
+            {twins.length > 0 && <p className="mt-1 text-xs text-amber-700">Même principe actif : {twins.map((x) => productLabel(x)).join(', ')}</p>}
+          </Field>
+          <Field className="min-w-0" label={<span className="flex items-center gap-1.5">Catégorie {catAuto && <span className="rounded-full bg-violet-100 px-1.5 text-[10px] font-medium text-violet-700">proposée</span>}</span>}>
+            {newCat === null ? (
+              <div className="flex gap-2">
+                <Select value={f.categoryId} onChange={(e) => { setCatAuto(false); setCatTouched(true); up({ categoryId: e.target.value }) }}>{cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
+                {can('catalog.edit') && <Button type="button" variant="secondary" onClick={() => setNewCat('')} title="Nouvelle catégorie" aria-label="Nouvelle catégorie"><Plus className="size-4" /></Button>}
+              </div>
+            ) : (
+              <div className="flex gap-2">
+                <Input value={newCat} autoFocus onChange={(e) => setNewCat(e.target.value)} placeholder="Nom de la nouvelle catégorie" />
+                <Button type="button" variant="ghost" onClick={() => setNewCat(null)}>Annuler</Button>
+              </div>
+            )}
+          </Field>
+          <Field label="Dépôt de provenance" hint="Fournisseur habituel">
+            <div className="flex gap-1.5">
+              <Select value={f.supplierId} onChange={(e) => up({ supplierId: e.target.value })}><option value="">—</option>{s.suppliers.filter((x) => x.active !== false || x.id === f.supplierId).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</Select>
+              {can('invoice.create') && <Button type="button" variant="secondary" aria-label="Nouveau dépôt" title="Nouveau dépôt / fournisseur" onClick={() => setNewSup(true)}><Plus className="size-4" /></Button>}
+            </div>
+          </Field>
         </div>
         {dups.length > 0 && (
           <div className="rounded-xl bg-amber-50 ring-1 ring-amber-200 p-3 text-sm text-amber-900">
@@ -271,7 +344,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
           <div className="flex gap-2 items-center">
             <Input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="À définir" className="max-w-40 tabular" />
             <span className="text-sm text-slate-500">FC par</span>
-            <Select value={pu} onChange={(e) => { const t = e.target.value as UnitType; if (num(price)) setPrice(String(Math.round(salePriceBase * factor(t)))); setPriceUnit(t) }} className="max-w-36">
+            <Select value={pu} onChange={(e) => { const t = e.target.value as UnitType; if (num(price)) setPrice(String(Math.round(salePriceBase * factor(t)))); if (num(disc)) setDisc(String(Math.round(discBase * factor(t)))); setPriceUnit(t) }} className="max-w-36">
               {units.map((u) => <option key={u.unitType} value={u.unitType}>{unitWord(nm, u.unitType)}</option>)}
             </Select>
           </div>
@@ -279,6 +352,14 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
             {num(price) > 0 ? units.filter((u) => u.unitType !== pu).map((u) => `${unitTitle(nm, u.unitType)} : ${money(Math.round(salePriceBase * u.factorToBaseUnit))}`).join(' · ') : 'Sans prix, le produit ne pourra pas être vendu.'}
           </p>
         </div>}
+        <div>
+          <p className="mb-1.5 text-sm font-medium text-slate-700">Prix au rabais <span className="font-normal text-slate-400">(facultatif)</span></p>
+          <div className="flex gap-2 items-center">
+            <Input inputMode="decimal" value={disc} onChange={(e) => setDisc(e.target.value)} placeholder="Aucun" aria-label="Prix au rabais" className={cx('max-w-40 tabular', discError && 'ring-red-300')} />
+            <span className="text-sm text-slate-500">FC par {unitWord(nm, pu)}</span>
+          </div>
+          <p className={cx('mt-1 text-xs', discError ? 'text-danger' : 'text-slate-500')}>{discError || 'À la caisse, le vendeur choisit « Prix normal » ou « Rabais » pour chaque article.'}</p>
+        </div>
 
         {/* 4. Stock en rayon et péremptions */}
         {canStock && (
@@ -371,23 +452,10 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
         {/* 5. Options */}
         <div>
           <button type="button" onClick={() => setMore(!more)} className="flex items-center gap-1 text-sm font-medium text-primary">
-            <ChevronDown className={cx('size-4 transition', more && 'rotate-180')} /> Plus d'options (catégorie, seuil, autres codes…)
+            <ChevronDown className={cx('size-4 transition', more && 'rotate-180')} /> Plus d'options (seuil, autres codes…)
           </button>
           {more && (
             <div className="mt-3 grid sm:grid-cols-2 gap-4">
-              <Field label="Catégorie">
-                {newCat === null ? (
-                  <div className="flex gap-2">
-                    <Select value={f.categoryId} onChange={(e) => up({ categoryId: e.target.value })}>{cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
-                    {can('catalog.edit') && <Button type="button" variant="secondary" icon={Plus} onClick={() => setNewCat('')} title="Nouvelle catégorie">Nouvelle</Button>}
-                  </div>
-                ) : (
-                  <div className="flex gap-2">
-                    <Input value={newCat} autoFocus onChange={(e) => setNewCat(e.target.value)} placeholder="Nom de la nouvelle catégorie" />
-                    <Button type="button" variant="ghost" onClick={() => setNewCat(null)}>Annuler</Button>
-                  </div>
-                )}
-              </Field>
               <Field label={`Seuil d'alerte (en ${unitWord(nm, def, 2)})`}>
                 <Input inputMode="numeric" value={Math.round(f.threshold / factor(def)) || ''} onChange={(e) => up({ threshold: int(e.target.value) * factor(def) })} placeholder="0" />
               </Field>
@@ -415,6 +483,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
       {manage && <CatalogSettings onClose={() => setManage(false)} initialTab="packs" />}
       <CameraScanner open={scan} onClose={() => setScan(false)} onCode={(c) => { onScanned(c, false) }} />
       <CameraScanner open={boxScan} continuous title="Scanner les boîtes en rayon" onClose={() => setBoxScan(false)} onCode={(c) => onScanned(c, true)} />
+      {newSup && <SupplierModal onClose={() => setNewSup(false)} onSaved={(id) => up({ supplierId: id })} />}
     </Modal>
   )
 }

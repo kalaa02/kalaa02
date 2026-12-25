@@ -1,47 +1,56 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Bell, BellOff, Check, CheckCheck, Clock, LogIn, LogOut, Mail, MessageCircle, Smartphone } from 'lucide-react'
-import { Avatar, Badge, Button, Card, CardHeader, Empty, PageHeader, Select, Table, Tabs, cx } from '../components/ui'
+import { Bell, BellOff, Check, CheckCheck, Clock, LogIn, LogOut, Smartphone } from 'lucide-react'
+import { Avatar, Badge, Button, Card, CardHeader, Empty, PageHeader, Select, Table, Tabs, UrgencyBadge, UrgencyLegend, cx } from '../components/ui'
+import { URGENCY } from '../domain/urgency'
 import { act, setRaw, useStore } from '../data/store'
-import { toggleAttendance } from '../data/services'
+import { KEEP_NOTIFICATIONS, requisitionTime, toggleAttendance } from '../data/services'
 import { useCan, useMe } from '../data/selectors'
 import { dateFr, dateTimeFr, timeFr } from '../domain/format'
-import type { NotificationType } from '../domain/types'
 
-const NT: Record<NotificationType, string> = { out_of_stock: 'Rupture', low_stock: 'Seuil bas', expiry: 'Péremption', expired: 'Périmé', debt: 'Dette', anomaly: 'Anomalie' }
+const SHOWN = 15
 
 export function Notifications() {
   const s = useStore((x) => x)
   const nav = useNavigate()
   const [tab, setTab] = useState<'unread' | 'read' | 'processed'>('unread')
   const [type, setType] = useState('')
-  const list = s.notifications.filter((n) => n.status === tab && (!type || n.type === type))
+  const all = s.notifications.filter((n) => n.status === tab && (!type || n.type === type))
+    .sort((a, b) => URGENCY[a.type].rank - URGENCY[b.type].rank || b.createdAt.localeCompare(a.createdAt))
+  const list = all.slice(0, SHOWN)
   const setStatus = (ids: string[], status: 'read' | 'processed') => setRaw((d) => { for (const n of d.notifications) if (ids.includes(n.id)) n.status = status })
+  // Vues = lues : en quittant la page, les notifications affichées passent dans « Lues » et ne reviennent plus en tête.
+  const seen = useRef<Set<string>>(new Set())
+  useEffect(() => { if (tab === 'unread') for (const n of list) seen.current.add(n.id) })
+  useEffect(() => () => { const ids = [...seen.current]; if (ids.length) setRaw((d) => { for (const n of d.notifications) if (ids.includes(n.id) && n.status === 'unread') n.status = 'read' }) }, [])
   const open = (n: (typeof list)[number]) => {
     if (n.status === 'unread') setStatus([n.id], 'read')
-    nav(n.entityType === 'product' ? `/produits/${n.entityId}` : n.entityType === 'lot' ? `/produits/${s.lots.find((l) => l.id === n.entityId)?.productId}` : n.entityType === 'invoice' ? `/achats/${n.entityId}` : n.entityType === 'sale' ? `/ventes?id=${n.entityId}` : '/caisse')
+    nav(n.type === 'requisition' ? '/reappro' : n.entityType === 'product' ? `/produits/${n.entityId}` : n.entityType === 'lot' ? `/produits/${s.lots.find((l) => l.id === n.entityId)?.productId}` : n.entityType === 'invoice' ? `/achats/${n.entityId}` : n.entityType === 'sale' ? `/ventes?id=${n.entityId}` : '/caisse')
   }
+  const [perm, setPerm] = useState(typeof Notification !== 'undefined' ? Notification.permission : 'denied')
+  const count = (st: string) => s.notifications.filter((n) => n.status === st).length
   return (
     <div>
-      <PageHeader title="Notifications" subtitle="Ruptures, seuils, péremptions, dettes et anomalies" icon={Bell}
-        actions={tab === 'unread' && list.length > 0 ? <Button variant="secondary" icon={CheckCheck} onClick={() => setStatus(list.map((n) => n.id), 'read')}>Tout marquer lu</Button> : undefined} />
+      <PageHeader title="Notifications" subtitle="Les plus urgentes d'abord ; une notification vue passe dans « Lues »" icon={Bell}
+        actions={tab === 'unread' && all.length > 0 ? <Button variant="secondary" icon={CheckCheck} onClick={() => setStatus(all.map((n) => n.id), 'read')}>Tout marquer lu</Button> : undefined} />
       <div className="grid xl:grid-cols-[1fr_320px] gap-6">
         <Card>
           <div className="flex flex-wrap gap-3 p-4 border-b border-slate-100">
             <Tabs value={tab} onChange={setTab} items={[
-              { value: 'unread', label: 'Non lues', count: s.notifications.filter((n) => n.status === 'unread').length },
-              { value: 'read', label: 'Lues', count: s.notifications.filter((n) => n.status === 'read').length },
-              { value: 'processed', label: 'Traitées', count: s.notifications.filter((n) => n.status === 'processed').length },
+              { value: 'unread', label: 'Non lues', count: count('unread') },
+              { value: 'read', label: 'Lues', count: count('read') },
+              { value: 'processed', label: 'Traitées', count: count('processed') },
             ]} />
-            <Select value={type} onChange={(e) => setType(e.target.value)} className="!w-auto ml-auto"><option value="">Tous types</option>{Object.entries(NT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select>
+            <Select value={type} onChange={(e) => setType(e.target.value)} className="!w-auto ml-auto"><option value="">Tous types</option>{(Object.keys(URGENCY) as (keyof typeof URGENCY)[]).filter((k) => k !== 'ok').map((k) => <option key={k} value={k}>{URGENCY[k].label}</option>)}</Select>
           </div>
+          <UrgencyLegend kinds={['expired', 'out_of_stock', 'expiry', 'low_stock', 'debt', 'requisition']} className="px-5 py-2 border-b border-slate-100" />
           {list.length === 0 ? <Empty icon={BellOff} title="Rien ici" text="Vous êtes à jour." /> : (
             <ul className="divide-y divide-slate-100">
               {list.map((n) => (
                 <li key={n.id} className="flex items-start gap-4 px-5 py-4 hover:bg-slate-50 group">
-                  <span className={cx('mt-1.5 size-2.5 rounded-full shrink-0', n.severity === 'danger' ? 'bg-danger ring-4 ring-red-100' : n.severity === 'warning' ? 'bg-warning ring-4 ring-amber-100' : 'bg-primary ring-4 ring-primary-100')} />
+                  <span className={cx('mt-1.5 size-3 rounded-full shrink-0 ring-4', URGENCY[n.type].dot)} />
                   <button className="flex-1 text-left min-w-0" onClick={() => open(n)}>
-                    <div className="flex flex-wrap items-center gap-2"><p className="font-medium text-navy">{n.title}</p><Badge tone={n.severity === 'danger' ? 'danger' : 'warning'}>{NT[n.type]}</Badge></div>
+                    <div className="flex flex-wrap items-center gap-2"><p className="font-medium text-navy">{n.title}</p><UrgencyBadge kind={n.type} /></div>
                     <p className="text-sm text-slate-600 mt-0.5">{n.body}</p>
                     <p className="text-xs text-slate-400 mt-1">{dateTimeFr(n.createdAt)}</p>
                   </button>
@@ -50,15 +59,18 @@ export function Notifications() {
               ))}
             </ul>
           )}
+          {all.length > SHOWN && <p className="px-5 py-3 text-sm text-slate-500 border-t border-slate-100">Et {all.length - SHOWN} autre(s), moins urgentes : elles s'afficheront quand celles-ci seront lues ou traitées. Filtrez par type pour les voir.</p>}
         </Card>
         <Card className="h-fit">
-          <CardHeader title="Canaux de diffusion" subtitle="L'échec d'un canal n'annule jamais l'événement" />
-          <ul className="px-5 pb-5 space-y-3 text-sm">
-            {[[Smartphone, 'Application', 'Actif', 'success'], [Mail, 'E-mail', 'Adaptateur prévu (serveur)', 'neutral'], [MessageCircle, 'WhatsApp', 'Adaptateur prévu (serveur)', 'neutral']].map(([I, l, st, tone]) => {
-              const Icon = I as typeof Mail
-              return <li key={l as string} className="flex items-center gap-3"><span className="grid size-9 place-items-center rounded-xl bg-slate-100 text-slate-600"><Icon className="size-4" /></span><span className="flex-1 font-medium text-navy">{l as string}</span><Badge tone={tone as 'success'}>{st as string}</Badge></li>
-            })}
-          </ul>
+          <CardHeader title="Réquisition quotidienne" subtitle={requisitionTime(s) ? `Chaque jour à ${requisitionTime(s)} (réglable dans Équipe & réglages)` : 'Désactivée (Équipe & réglages)'} />
+          <div className="px-5 pb-5 space-y-3 text-sm">
+            <p className="text-slate-600">Une notification « Réquisition du jour » liste les produits en rupture ou sous le seuil, avec un lien vers Réapprovisionnement.</p>
+            {perm !== 'granted' && typeof Notification !== 'undefined' && perm !== 'denied' && (
+              <Button variant="secondary" icon={Smartphone} onClick={() => Notification.requestPermission().then(setPerm)}>Recevoir aussi une alerte du téléphone / ordinateur</Button>
+            )}
+            {perm === 'granted' && <Badge tone="success">Alertes du système activées sur cet appareil</Badge>}
+            <p className="text-xs text-slate-400">Les {KEEP_NOTIFICATIONS} dernières notifications traitées sont gardées ; les plus anciennes sont supprimées automatiquement.</p>
+          </div>
         </Card>
       </div>
     </div>

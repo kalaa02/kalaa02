@@ -1,3 +1,4 @@
+import { stockLevel } from '../domain/urgency'
 import { useMemo, useState } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
 import { ArrowLeft, ArrowLeftRight, Boxes, CalendarClock, History, Lock, Pencil, Power, SlidersHorizontal, TrendingUp, Undo2 } from 'lucide-react'
@@ -83,7 +84,7 @@ export function ProductDetail() {
           </div>
           <div className="mt-6 grid grid-cols-2 md:grid-cols-5 gap-3">
             {[
-              ['Stock vendable', `${st.sellable} u.`, describeQty(p, st.sellable), st.sellable <= 0 ? 'text-danger' : st.sellable <= p.threshold ? 'text-warning' : 'text-success'],
+              ['Stock vendable', `${st.sellable} u.`, describeQty(p, st.sellable), ({ out_of_stock: 'text-violet-700', low_stock: 'text-yellow-700', near_low: 'text-lime-700', overstock: 'text-indigo-700' } as Record<string, string>)[stockLevel(st.sellable, p.threshold)] ?? 'text-success'],
               ['Seuil', `${p.threshold} u.`, describeQty(p, p.threshold), 'text-navy'],
               ['Prix de vente', money(unitPrice(p, (p.units.find((u) => u.isDefaultSaleUnit) ?? p.units[0]).unitType)), p.units.map((u) => `${unitTitle(p, u.unitType)} ${money(unitPrice(p, u.unitType))}`).join(' · '), 'text-navy'],
               ['Vendu 30 j', `${sold30} u.`, `${(sold30 / 30).toFixed(1)} u./jour`, 'text-primary'],

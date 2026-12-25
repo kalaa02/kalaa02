@@ -2,7 +2,11 @@
 import type { Lot, Product, StockBalance, UnitType, SaleAllocation } from './types'
 
 export const UNIT_LABEL: Record<UnitType, string> = { box: 'Boîte', blister: 'Plaquette', unit: 'Unité' }
-export const EXPENSE_CATEGORIES = ['Transport', 'Électricité / générateur', 'Loyer', 'Fournitures', 'Salaires & primes', 'Entretien', 'Communication', 'Taxes & frais', 'Divers']
+export const SUPPLIER_PAYMENT_CATEGORY = 'Paiement fournisseur'
+/** Argent sorti de la caisse pour acheter en ville ; comparé chaque jour aux factures reçues */
+export const CITY_PURCHASE_CATEGORY = 'Achat ville'
+export const CITY_PURCHASE_METHOD = 'Achat ville'
+export const EXPENSE_CATEGORIES = [SUPPLIER_PAYMENT_CATEGORY, CITY_PURCHASE_CATEGORY, 'Transport', 'Électricité / générateur', 'Loyer', 'Fournitures', 'Salaires & primes', 'Entretien', 'Communication', 'Taxes & frais', 'Divers']
 export const DEFAULT_FORMS = ['Comprimé', 'Gélule', 'Sirop', 'Injectable', 'Crème / pommade', 'Suppositoire', 'Ovule', 'Gouttes', 'Sachet / poudre', 'Solution', 'Article']
 export const CATEGORY_COLORS = ['#16697A', '#7C3AED', '#DB2777', '#D97706', '#2D6A4F', '#B91C1C', '#0284C7', '#64748B', '#9333EA', '#0F766E']
 export const UNIT_LABEL_PLURAL: Record<UnitType, string> = { box: 'boîtes', blister: 'plaquettes', unit: 'unités' }
@@ -37,6 +41,16 @@ export function factorOf(product: Product, unit: UnitType): number {
 
 export function unitPrice(product: Product, unit: UnitType): number {
   return Math.round(product.salePriceBase * factorOf(product, unit))
+}
+
+/** Prix au rabais pour une unité de vente (0 si le produit n'en a pas). */
+export function discountUnitPrice(product: Product, unit: UnitType): number {
+  return product.discountPriceBase && product.discountPriceBase > 0 ? Math.round(product.discountPriceBase * factorOf(product, unit)) : 0
+}
+
+/** Prix d'une ligne de vente : rabais si demandé et défini, sinon prix normal. */
+export function linePrice(product: Product, unit: UnitType, discount?: boolean): number {
+  return (discount && discountUnitPrice(product, unit)) || unitPrice(product, unit)
 }
 
 /** Décompose une quantité canonique en boîtes / plaquettes / unités pour l'affichage. */

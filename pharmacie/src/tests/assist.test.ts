@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest'
+import * as S from '../data/services'
+import { createEmptyState } from '../data/seed'
+import { parseBoxText, sameIngredient, suggestCategory } from '../domain/productAssist'
+import { applyImport, autoMap, buildPreview, invoiceChecks, type Cell } from '../data/tableImport'
+
+const setup = () => {
+  const s = createEmptyState({ pharmacyName: 'Test', managerName: 'Resp', email: 'r@t.cd' })
+  const ctx: S.Ctx = { actor: s.users[0], now: new Date().toISOString(), online: true }
+  return { s, ctx, loc: s.settings.defaultSaleLocationId }
+}
+const units = [{ unitType: 'box' as const, factorToBaseUnit: 1, isDefaultSaleUnit: true }]
+
+describe('aides à la saisie produit', () => {
+  it('lit le texte d’une boîte', () => {
+    const r = parseBoxText('AMOXICILLINE\nCapsules 500 mg\nLOT: AMX123\nEXP 08/2028\n')
+    expect(r).toEqual({ name: 'AMOXICILLINE', dosage: '500 mg', expiry: '2028-08-31', batch: 'AMX123' })
+    expect(parseBoxText('Paracetamol 500mg\n02-27').expiry).toBe('')
+  })
+  it('propose la catégorie et repère le même principe actif', () => {
+    const { s, ctx } = setup()
+    const anti = s.categories.find((c) => c.name === 'Antibiotiques') ?? S.saveCategory(s, ctx, { name: 'Antibiotiques', color: '#000' })
+    expect(suggestCategory(s, 'Amoxicilline 500')).toBe(anti.id)
+    const other = S.saveCategory(s, ctx, { name: 'Pénicillines', color: '#111' })
+    const p = S.saveProduct(s, ctx, { name: 'Clamoxyl', dosage: '', form: 'Gélule', categoryId: other.id, salePriceBase: 1, threshold: 0, controlled: false, barcodes: [], aliases: [], units, activeIngredient: 'Amoxicilline' })
+    expect(suggestCategory(s, 'Hiconcil', 'amoxicilline')).toBe(other.id)
+    expect(sameIngredient(s, 'Amoxicilline').map((x) => x.id)).toEqual([p.id])
+  })
+})
+
+describe('import Excel des factures', () => {
+  const rows: Cell[][] = [
+    ['Fournisseur', 'N° facture', 'Date facture', 'Produit', 'Quantité', "Prix d'achat unitaire", 'Péremption', 'Remise %', 'TVA %', 'Total facture'],
+    ['Grossiste A', 'FA-1', '09/12/2026', 'Paracétamol', 10, 100, '12/2027', 5, '', 950],
+    ['Grossiste A', 'FA-1', '09/12/2026', 'Ibuprofène', 10, 100, '12/2027', '', '', ''],
+    ['Grossiste B', 'B-2', '10/12/2026', 'Amoxicilline', 4, 1000, '09/2027', '', 16, 4640],
+  ]
+  it('reconnaît les colonnes, contrôle les totaux et crée une facture par n°', () => {
+    const { s, ctx, loc } = setup()
+    const map = autoMap(rows[0], 'invoices')
+    expect(map).toMatchObject({ discountPct: 7, vat: 8, total: 9 })
+    const prev = buildPreview(s, 'invoices', rows, 0, map, { locationId: loc, overrides: {}, excluded: new Set() })
+    const checks = invoiceChecks(prev)
+    expect(checks.map((c) => [c.number, c.total, c.diff])).toEqual([['FA-1', 1900, -950], ['B-2', 4640, 0]])
+    applyImport(s, ctx, 'invoices', prev, { locationId: loc })
+    const a = s.invoices.find((i) => i.invoiceNumber === 'FA-1')!, b = s.invoices.find((i) => i.invoiceNumber === 'B-2')!
+    expect(a.lines).toHaveLength(2); expect(a.discount).toBe(100); expect(a.total).toBe(1900)
+    expect(b.total).toBe(4640); expect(b.lines[0].purchasePriceBase).toBe(1160)
+  })
+})
+
+describe('Achat ville', () => {
+  it('compare chaque jour les sorties aux factures payées par Achat ville, sans double dépense', () => {
+    const { s, ctx, loc } = setup()
+    const day = ctx.now.slice(0, 10)
+    S.addExpense(s, ctx, { category: 'Achat ville', amount: 5000, date: day, note: 'Achat grossiste ville' })
+    const p = S.saveProduct(s, ctx, { name: 'X', dosage: '', form: 'Comprimé', categoryId: s.categories[0].id, salePriceBase: 100, threshold: 0, controlled: false, barcodes: [], aliases: [], units })
+    const sup = S.saveSupplier(s, ctx, { name: 'Ville', phone: '' })
+    const d = S.saveInvoiceDraft(s, ctx, { supplierId: sup.id, invoiceNumber: 'V1', invoiceDate: day, locationId: loc, declaredTotal: 0, lines: [{ productId: p.id, quantityBase: 45, purchasePriceBase: 100, expiryDate: '2030-01-31' }], paidOnReceipt: 4500, paidMethod: 'Achat ville' })
+    S.validateInvoice(s, ctx, d.id)
+    expect(S.invoiceBalance(d)).toBe(0)
+    expect(s.expenses.filter((e) => e.status === 'active')).toHaveLength(1)
+    const [r] = S.cityPurchaseReport(s, day.slice(0, 7))
+    expect(r).toMatchObject({ outflows: 5000, invoices: 4500, diff: -500 })
+  })
+})

@@ -1,10 +1,10 @@
 // Services métier — fonctions qui mutent un brouillon d'état de manière atomique.
 // Si une fonction lève une DomainError, le brouillon est abandonné (aucune écriture partielle).
 import type {
-  AppState, Category, Invoice, InvoiceLine, InventorySession, Lot, MovementType, PackagingPreset, Product, ProductUnit, Role, Sale, SaleItem,
-  StockMovement, UnitType, User,
+  AppNotification, AppState, Category, Invoice, InvoiceLine, InventorySession, Lot, MovementType, PackagingPreset, Product, ProductUnit, Role, Sale, SaleItem,
+  StockMovement, Supplier, UnitType, User,
 } from '../domain/types'
-import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice, unitWord } from '../domain/rules'
+import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice, unitWord, linePrice, SUPPLIER_PAYMENT_CATEGORY, CITY_PURCHASE_CATEGORY, CITY_PURCHASE_METHOD } from '../domain/rules'
 import { uid } from '../domain/format'
 import { codeKey, findByCode, productCode } from '../domain/gs1'
 
@@ -12,7 +12,7 @@ export interface Ctx { actor: User; now: string; online: boolean }
 
 // ---------- Autorisation (deny-by-default) ----------
 type Capability =
-  | 'sale.create' | 'sale.noStock' | 'sale.reverse' | 'return.validate' | 'invoice.create' | 'invoice.validate'
+  | 'sale.create' | 'sale.noStock' | 'sale.reverse' | 'sale.edit' | 'return.validate' | 'invoice.create' | 'invoice.validate'
   | 'stock.adjust' | 'stock.transfer' | 'inventory.count' | 'inventory.close' | 'users.manage' | 'catalog.edit'
   | 'reports.view' | 'backup.restore' | 'expense.create' | 'cash.close' | 'settings.edit' | 'controlled.view'
   | 'invoice.edit' | 'lot.edit'
@@ -21,6 +21,7 @@ const MATRIX: Record<Capability, Role[]> = {
   'sale.create': ['manager', 'operator'],
   'sale.noStock': ['manager'],
   'sale.reverse': ['manager'],
+  'sale.edit': ['manager'],
   'return.validate': ['manager'],
   'invoice.create': ['manager', 'operator'],
   'invoice.validate': ['manager'],
@@ -47,6 +48,7 @@ export const GRANTABLE: { cap: Capability; label: string; text: string }[] = [
   { cap: 'invoice.edit', label: 'Corriger les factures validées', text: 'Modifier fournisseur, numéro, date, lignes, quantités, prix et lots' },
   { cap: 'stock.adjust', label: 'Corriger le stock', text: 'Ajustements, stock vendable, retours fournisseur, archivage des périmés' },
   { cap: 'sale.reverse', label: 'Annuler des ventes', text: 'Annuler une vente enregistrée' },
+  { cap: 'sale.edit', label: 'Corriger des ventes', text: 'Modifier une vente enregistrée par un vendeur (produit, quantité, prix)' },
   { cap: 'return.validate', label: 'Retours clients', text: 'Enregistrer un retour de client' },
   { cap: 'sale.noStock', label: 'Vendre sans stock', text: 'Vendre un produit dont le stock affiché est insuffisant' },
   { cap: 'cash.close', label: 'Clôturer la caisse', text: 'Clôture du jour et annulation de dépenses' },
@@ -111,6 +113,7 @@ function guardOp(s: AppState, operationId: string) {
 export interface ProductInput {
   name: string; dosage: string; form: string; categoryId: string; salePriceBase: number; threshold: number
   controlled: boolean; barcodes: string[]; aliases: string[]; unitName?: string
+  activeIngredient?: string; supplierId?: string; photo?: string
   units: { unitType: UnitType; factorToBaseUnit: number; isDefaultSaleUnit: boolean }[]
 }
 
@@ -186,6 +189,8 @@ function rescaleProduct(s: AppState, ctx: Ctx, p: Product, k: number) {
   for (const inv of s.inventories) for (const it of inv.items) if (it.productId === p.id) { it.theoreticalQty *= k; if (it.countedQty != null) it.countedQty *= k }
   for (const h of s.priceHistory) if (h.productId === p.id) { h.newValue = r2(h.newValue); if (h.oldValue != null) h.oldValue = r2(h.oldValue) }
   p.salePriceBase = r2(p.salePriceBase)
+  if (p.discountPriceBase) p.discountPriceBase = r2(p.discountPriceBase)
+  if (p.purchasePriceBase) p.purchasePriceBase = r2(p.purchasePriceBase)
   p.threshold *= k
   audit(s, ctx, 'product.repackage', 'product', p.id, { name: p.name, factor: k })
 }
@@ -239,7 +244,7 @@ export function setSellableStock(s: AppState, ctx: Ctx, a: {
     if (!lot) {
       if (!a.expiryDate || !/^\d{4}-\d{2}-\d{2}$/.test(a.expiryDate)) throw new DomainError('VALIDATION_ERROR', 'Indiquez la date de péremption du stock ajouté.')
       if (a.expiryDate < today) throw new DomainError('VALIDATION_ERROR', 'Cette date de péremption est déjà passée.')
-      const cost = a.purchasePriceBase ?? s.lots.filter((l) => l.productId === p.id).sort((x, y) => y.createdAt.localeCompare(x.createdAt))[0]?.purchasePriceBase ?? 0
+      const cost = a.purchasePriceBase ?? p.purchasePriceBase ?? s.lots.filter((l) => l.productId === p.id).sort((x, y) => y.createdAt.localeCompare(x.createdAt))[0]?.purchasePriceBase ?? 0
       lot = { id: uid('lot_'), productId: p.id, expiryDate: a.expiryDate, purchasePriceBase: cost, status: 'active', createdAt: ctx.now }
       s.lots.push(lot)
     }
@@ -397,6 +402,8 @@ export function mergeProducts(s: AppState, ctx: Ctx, keepId: string, dupId: stri
   keep.aliases = [...new Set([...keep.aliases, ...names])]
   keep.barcodes = [...new Set([...keep.barcodes, ...dup.barcodes])]
   if (!(keep.salePriceBase > 0) && dup.salePriceBase > 0) keep.salePriceBase = pr(dup.salePriceBase)
+  if (!keep.discountPriceBase && dup.discountPriceBase) keep.discountPriceBase = pr(dup.discountPriceBase)
+  if (!keep.purchasePriceBase && dup.purchasePriceBase) keep.purchasePriceBase = pr(dup.purchasePriceBase)
   keep.threshold = Math.max(keep.threshold, Math.round(dup.threshold * k))
   keep.controlled = keep.controlled || dup.controlled
   keep.updatedAt = ctx.now
@@ -421,7 +428,7 @@ export function patchProduct(s: AppState, ctx: Ctx, id: string, patch: Partial<P
 }
 
 // ---------- Ventes ----------
-export interface CartLine { productId: string; unit: UnitType; qty: number }
+export interface CartLine { productId: string; unit: UnitType; qty: number; /** vendu au prix au rabais */ discount?: boolean; /** prix imposé par unité de vente (correction par le Responsable) */ price?: number }
 
 export function previewSale(s: AppState, lines: CartLine[], locationId: string) {
   // Allocation FEFO globale en tenant compte des lignes multiples d'un même produit
@@ -446,7 +453,7 @@ export function createSale(
   if (args.lines.length === 0) throw new DomainError('VALIDATION_ERROR', 'Le panier est vide.')
   guardOp(s, args.operationId)
   const preview = previewSale(s, args.lines, args.locationId)
-  const noPrice = preview.filter((p) => !(p.product.salePriceBase > 0))
+  const noPrice = preview.filter((p) => !(p.product.salePriceBase > 0) && !(p.line.price !== undefined && p.line.price >= 0))
   if (noPrice.length)
     throw new DomainError('VALIDATION_ERROR', `Prix de vente à définir avant de vendre : ${noPrice.map((p) => p.product.name).join(', ')}.`)
   const missing = preview.filter((p) => p.missing > 0)
@@ -469,11 +476,14 @@ export function createSale(
     offline: !ctx.online,
   }
   for (const p of preview) {
-    const price = unitPrice(p.product, p.line.unit)
+    if (p.line.price !== undefined) authorize(s, ctx, 'sale.edit')
+    const price = p.line.price !== undefined ? Math.round(p.line.price * 100) / 100 : linePrice(p.product, p.line.unit, p.line.discount)
+    const discounted = price !== unitPrice(p.product, p.line.unit)
     const item: SaleItem = {
       productId: p.product.id, saleUnit: p.line.unit, saleQty: p.line.qty, baseQty: p.baseQty,
       unitPrice: price, lineTotal: Math.round(price * p.line.qty), allocations: p.allocations,
       uncoveredBase: p.missing || undefined,
+      ...(discounted ? { discounted: true, catalogPrice: unitPrice(p.product, p.line.unit) } : {}),
     }
     sale.items.push(item)
     sale.total += item.lineTotal
@@ -511,6 +521,32 @@ export function reverseSale(s: AppState, ctx: Ctx, saleId: string, reason: strin
   sale.reversedBy = rev.id
   s.sales.unshift(rev)
   audit(s, ctx, 'sale.reverse', 'sale', sale.id, { reason, reversalId: rev.id })
+}
+
+/**
+ * Correction d'une vente par le Responsable (erreur du vendeur : produit, quantité, unité, prix).
+ * La vente d'origine est annulée par contre-opération (stock réintégré) et remplacée par une vente corrigée,
+ * datée du même jour et attribuée au même vendeur : les totaux du jour deviennent justes, tout reste tracé.
+ */
+export function correctSale(s: AppState, ctx: Ctx, a: { saleId: string; lines: CartLine[]; reason: string; locationId?: string }): Sale {
+  authorize(s, ctx, 'sale.edit')
+  if (!a.reason.trim()) throw new DomainError('VALIDATION_ERROR', 'Indiquez le motif de la correction.')
+  const orig = s.sales.find((x) => x.id === a.saleId)
+  if (!orig || orig.status !== 'validated' || orig.reversalOf) throw new DomainError('VALIDATION_ERROR', 'Cette vente ne peut pas être corrigée.')
+  if (!a.lines.length || a.lines.some((l) => !(l.qty > 0) || !Number.isInteger(l.qty))) throw new DomainError('VALIDATION_ERROR', 'Chaque ligne doit avoir une quantité entière positive (pour tout annuler, utilisez « Annuler la vente »).')
+  if (a.lines.some((l) => l.price !== undefined && !(l.price >= 0))) throw new DomainError('VALIDATION_ERROR', 'Prix invalide.')
+  const locationId = a.locationId ?? orig.items[0]?.allocations[0]?.locationId ?? s.settings.defaultSaleLocationId
+  const reason = `Correction : ${a.reason.trim()}`
+  reverseSale(s, ctx, orig.id, reason)
+  const rev = s.sales.find((x) => x.id === orig.reversedBy)!
+  rev.createdAt = orig.createdAt
+  const next = createSale(s, ctx, { lines: a.lines, locationId, operationId: uid('op_'), exceptionJustification: reason })
+  next.createdAt = orig.createdAt
+  next.createdBy = orig.createdBy
+  next.correctionOf = orig.id
+  orig.correctedBy = next.id
+  audit(s, ctx, 'sale.correct', 'sale', orig.id, { reason: a.reason.trim(), before: orig.total, after: next.total, correctionId: next.id })
+  return next
 }
 
 /** F-037 / RG-009 : retour client avec validation responsable. */
@@ -576,7 +612,7 @@ export function archiveExpiredLots(s: AppState, ctx: Ctx): number {
 // ---------- Achats ----------
 export interface InvoiceDraft {
   supplierId: string; invoiceNumber: string; invoiceDate: string; locationId: string; declaredTotal: number
-  lines: (Omit<InvoiceLine, 'id'> & { id?: string })[]; fromOcr?: boolean; discount?: number; paidOnReceipt?: number; notes?: string[]
+  lines: (Omit<InvoiceLine, 'id'> & { id?: string })[]; fromOcr?: boolean; discount?: number; discountPct?: number; paidOnReceipt?: number; paidMethod?: string; notes?: string[]
 }
 
 export const invoiceGross = (lines: { quantityBase: number; purchasePriceBase: number }[]) =>
@@ -634,8 +670,7 @@ export function validateInvoice(s: AppState, ctx: Ctx, id: string): Invoice {
     if (!last || last.newValue !== cost)
       s.priceHistory.unshift({ id: uid('ph_'), productId: l.productId, priceType: 'purchase', oldValue: last?.newValue ?? null, newValue: cost, sourceId: inv.id, changedBy: ctx.actor.id, changedAt: ctx.now })
   }
-  if ((inv.paidOnReceipt ?? 0) > 0)
-    inv.payments.push({ id: uid('pay_'), amount: Math.min(inv.paidOnReceipt!, inv.total), paidAt: ctx.now, method: 'Payé à la réception', createdBy: ctx.actor.id })
+  if ((inv.paidOnReceipt ?? 0) > 0) paySupplier(s, ctx, inv, Math.min(inv.paidOnReceipt!, inv.total), inv.paidMethod || 'Payé à la réception')
   inv.status = 'validated'
   inv.validatedBy = ctx.actor.id
   inv.validatedAt = ctx.now
@@ -714,7 +749,7 @@ export function editValidatedInvoice(s: AppState, ctx: Ctx, id: string, d: Invoi
   }
   Object.assign(inv, {
     supplierId: d.supplierId, invoiceNumber: d.invoiceNumber.trim(), invoiceDate: d.invoiceDate, declaredTotal: d.declaredTotal,
-    discount: d.discount, lines: newLines, total, notes: d.notes ?? inv.notes,
+    discount: d.discount, discountPct: d.discountPct, lines: newLines, total, notes: d.notes ?? inv.notes,
   })
   audit(s, ctx, 'invoice.edit', 'invoice', inv.id, { number: inv.invoiceNumber, total, lines: newLines.length })
   return inv
@@ -861,8 +896,92 @@ export function registerPayment(s: AppState, ctx: Ctx, invoiceId: string, amount
   if (!inv || inv.status !== 'validated') throw new DomainError('VALIDATION_ERROR', 'Seule une facture validée peut être réglée.')
   if (!(amount > 0)) throw new DomainError('VALIDATION_ERROR', 'Montant invalide.')
   if (amount > invoiceBalance(inv)) throw new DomainError('PAYMENT_EXCEEDS_BALANCE', 'Le paiement dépasse le solde dû.')
-  inv.payments.push({ id: uid('pay_'), amount, paidAt: ctx.now, method, createdBy: ctx.actor.id })
+  paySupplier(s, ctx, inv, amount, method)
   audit(s, ctx, 'supplier_payment.create', 'invoice', inv.id, { amount, method })
+}
+
+/** Paiement fournisseur : ajouté à la facture ET enregistré comme dépense « Paiement fournisseur ». */
+function paySupplier(s: AppState, ctx: Ctx, inv: Invoice, amount: number, method: string) {
+  const payId = uid('pay_')
+  inv.payments.push({ id: payId, amount, paidAt: ctx.now, method, createdBy: ctx.actor.id })
+  // Payée avec l'argent d'une sortie « Achat ville » : la dépense existe déjà, pas de deuxième dépense.
+  if (method === CITY_PURCHASE_METHOD) return
+  const sup = s.suppliers.find((x) => x.id === inv.supplierId)
+  s.expenses.unshift({
+    id: uid('exp_'), category: SUPPLIER_PAYMENT_CATEGORY, amount, date: dayOf(ctx.now), note: `${sup?.name ?? 'Fournisseur'} · facture ${inv.invoiceNumber || '—'}`,
+    createdBy: ctx.actor.id, createdAt: ctx.now, status: 'active', supplierId: inv.supplierId, invoiceId: inv.id, paymentId: payId, method,
+  })
+}
+
+/** Paiement d'un fournisseur sans choisir la facture : réparti sur ses factures impayées, de la plus ancienne à la plus récente. */
+export function paySupplierAccount(s: AppState, ctx: Ctx, supplierId: string, amount: number, method: string) {
+  authorize(s, ctx, 'invoice.validate')
+  if (!(amount > 0)) throw new DomainError('VALIDATION_ERROR', 'Montant invalide.')
+  // plus ancienne d'abord (à date égale : la première saisie, les factures récentes étant en tête de liste)
+  const open = s.invoices.map((inv, k) => ({ inv, k })).filter(({ inv: i }) => i.supplierId === supplierId && i.status === 'validated' && invoiceBalance(i) > 0)
+    .sort((a, b) => a.inv.invoiceDate.localeCompare(b.inv.invoiceDate) || b.k - a.k).map((x) => x.inv)
+  const due = open.reduce((a, i) => a + invoiceBalance(i), 0)
+  if (!open.length) throw new DomainError('VALIDATION_ERROR', 'Ce fournisseur n’a aucune facture impayée.')
+  if (amount > due + 0.5) throw new DomainError('PAYMENT_EXCEEDS_BALANCE', `Le paiement dépasse le solde dû (${Math.round(due)} FC).`)
+  let left = amount
+  for (const inv of open) {
+    if (left <= 0) break
+    const part = Math.min(left, invoiceBalance(inv))
+    paySupplier(s, ctx, inv, Math.round(part * 100) / 100, method)
+    left -= part
+  }
+  audit(s, ctx, 'supplier_payment.create', 'supplier', supplierId, { amount, method })
+}
+
+export interface CityPurchaseDay { date: string; outflows: number; outCount: number; invoices: number; invoiceList: { id: string; number: string; supplierId: string; amount: number; status: string }[]; others: number; diff: number }
+
+/**
+ * Achat ville : pour chaque jour, total des sorties « Achat ville » comparé au total des factures de ce jour
+ * payées par Achat ville. Écart = factures − sorties (négatif : argent sorti sans facture ; positif : factures au-delà de la sortie).
+ * « others » : autres factures non payées du même jour (peut-être à marquer « Achat ville »).
+ */
+export function cityPurchaseReport(s: AppState, month: string): CityPurchaseDay[] {
+  const days = new Map<string, CityPurchaseDay>()
+  const day = (d: string) => { let x = days.get(d); if (!x) { x = { date: d, outflows: 0, outCount: 0, invoices: 0, invoiceList: [], others: 0, diff: 0 }; days.set(d, x) } return x }
+  for (const e of s.expenses) if (e.status === 'active' && e.category === CITY_PURCHASE_CATEGORY && e.date.startsWith(month)) { const x = day(e.date); x.outflows += e.amount; x.outCount++ }
+  for (const inv of s.invoices) {
+    if (!inv.invoiceDate.startsWith(month)) continue
+    const city = inv.status === 'validated' ? inv.payments.filter((p) => p.method === CITY_PURCHASE_METHOD).reduce((a, p) => a + p.amount, 0)
+      : inv.paidMethod === CITY_PURCHASE_METHOD ? inv.total : 0
+    if (city > 0) { const x = day(inv.invoiceDate); x.invoices += city; x.invoiceList.push({ id: inv.id, number: inv.invoiceNumber, supplierId: inv.supplierId, amount: city, status: inv.status }) }
+    else if (inv.status === 'draft' || invoiceBalance(inv) > 0) { if (days.has(inv.invoiceDate) || s.expenses.some((e) => e.status === 'active' && e.category === CITY_PURCHASE_CATEGORY && e.date === inv.invoiceDate)) day(inv.invoiceDate).others += inv.total }
+  }
+  return [...days.values()].map((x) => ({ ...x, diff: Math.round((x.invoices - x.outflows) * 100) / 100 })).sort((a, b) => b.date.localeCompare(a.date))
+}
+
+/** Total payé à chaque fournisseur, par mois (AAAA-MM). */
+export function supplierPaymentsByMonth(s: AppState): Map<string, Map<string, number>> {
+  const m = new Map<string, Map<string, number>>()
+  for (const inv of s.invoices) for (const p of inv.payments) {
+    const row = m.get(inv.supplierId) ?? new Map<string, number>()
+    const k = dayOf(p.paidAt).slice(0, 7)
+    row.set(k, (row.get(k) ?? 0) + p.amount)
+    m.set(inv.supplierId, row)
+  }
+  return m
+}
+
+export function saveSupplier(s: AppState, ctx: Ctx, f: { name: string; phone: string; email?: string; address?: string; contactName?: string }, id?: string): Supplier {
+  authorize(s, ctx, id ? 'catalog.edit' : 'invoice.create')
+  if (!f.name.trim()) throw new DomainError('VALIDATION_ERROR', 'Le nom du fournisseur est obligatoire.')
+  if (s.suppliers.some((x) => x.id !== id && x.name.trim().toUpperCase() === f.name.trim().toUpperCase())) throw new DomainError('VALIDATION_ERROR', 'Ce fournisseur existe déjà.')
+  const clean = { name: f.name.trim(), phone: f.phone.trim(), email: f.email?.trim() || undefined, address: f.address?.trim() || undefined, contactName: f.contactName?.trim() || undefined }
+  if (id) {
+    const sup = s.suppliers.find((x) => x.id === id)
+    if (!sup) throw new DomainError('NOT_FOUND', 'Fournisseur introuvable.')
+    Object.assign(sup, clean)
+    audit(s, ctx, 'supplier.update', 'supplier', id, { name: clean.name })
+    return sup
+  }
+  const sup: Supplier = { id: uid('sup_'), ...clean, active: true, createdAt: ctx.now }
+  s.suppliers.push(sup)
+  audit(s, ctx, 'supplier.create', 'supplier', sup.id, { name: clean.name })
+  return sup
 }
 
 export function supplierReturn(s: AppState, ctx: Ctx, args: { lotId: string; locationId: string; quantityBase: number; reason: string }) {
@@ -891,15 +1010,45 @@ export function cancelExpense(s: AppState, ctx: Ctx, id: string) {
   if (!e || e.status !== 'active') throw new DomainError('NOT_FOUND', 'Dépense introuvable.')
   if (s.cashClosures.some((c) => c.date === e.date)) throw new DomainError('VALIDATION_ERROR', 'La caisse de ce jour est clôturée.')
   e.status = 'cancelled'
+  // Paiement fournisseur annulé : retiré de la facture (le solde dû revient)
+  if (e.paymentId) { const inv = s.invoices.find((i) => i.id === e.invoiceId); if (inv) inv.payments = inv.payments.filter((p) => p.id !== e.paymentId) }
   audit(s, ctx, 'expense.cancel', 'expense', id, { amount: e.amount })
+}
+
+/** Le Responsable corrige une dépense (catégorie, montant, date, motif). */
+export function editExpense(s: AppState, ctx: Ctx, id: string, f: { category: string; amount: number; date: string; note: string }) {
+  authorize(s, ctx, 'cash.close')
+  const e = s.expenses.find((x) => x.id === id)
+  if (!e || e.status !== 'active') throw new DomainError('NOT_FOUND', 'Dépense introuvable.')
+  if (!(f.amount > 0)) throw new DomainError('VALIDATION_ERROR', 'Le montant doit être positif.')
+  if (!f.note.trim()) throw new DomainError('VALIDATION_ERROR', 'Le motif est obligatoire.')
+  if ([e.date, f.date].some((d) => s.cashClosures.some((c) => c.date === d))) throw new DomainError('VALIDATION_ERROR', 'La caisse de ce jour est clôturée.')
+  if (e.paymentId) {
+    const inv = s.invoices.find((i) => i.id === e.invoiceId)
+    const pay = inv?.payments.find((p) => p.id === e.paymentId)
+    if (inv && pay) {
+      if (f.amount > invoiceBalance(inv) + pay.amount + 0.5) throw new DomainError('PAYMENT_EXCEEDS_BALANCE', 'Le paiement dépasse le solde dû de la facture.')
+      pay.amount = f.amount
+    }
+    f = { ...f, category: SUPPLIER_PAYMENT_CATEGORY }
+  }
+  const before = { amount: e.amount, category: e.category, date: e.date, note: e.note }
+  Object.assign(e, { ...f, note: f.note.trim(), editedBy: ctx.actor.id, editedAt: ctx.now })
+  audit(s, ctx, 'expense.edit', 'expense', id, { before, after: f })
 }
 
 export function cashSummary(s: AppState, date: string) {
   const sales = s.sales.filter((x) => dayOf(x.createdAt) === date).reduce((a, x) => a + x.total, 0)
   const returns = s.customerReturns.filter((r) => dayOf(r.createdAt) === date).reduce((a, r) => a + r.amount, 0)
-  const expenses = s.expenses.filter((e) => e.status === 'active' && e.date === date).reduce((a, e) => a + e.amount, 0)
+  const day = s.expenses.filter((e) => e.status === 'active' && e.date === date)
+  // Les paiements fournisseurs sont des dépenses (total des dépenses) ; seuls ceux payés en espèces sortent de la caisse.
+  const expenses = day.reduce((a, e) => a + e.amount, 0)
+  const cashOut = day.filter((e) => !e.paymentId || e.method === 'Espèces').reduce((a, e) => a + e.amount, 0)
+  const linked = new Set(s.expenses.map((e) => e.paymentId).filter(Boolean))
   const supplierPayments = s.invoices.flatMap((i) => i.payments).filter((p) => dayOf(p.paidAt) === date && p.method === 'Espèces').reduce((a, p) => a + p.amount, 0)
-  return { sales: sales - returns, expenses, supplierPayments, theoretical: sales - returns - expenses - supplierPayments }
+  const legacy = s.invoices.flatMap((i) => i.payments).filter((p) => !linked.has(p.id) && dayOf(p.paidAt) === date && p.method === 'Espèces').reduce((a, p) => a + p.amount, 0)
+  const supplierPaid = day.filter((e) => e.paymentId).reduce((a, e) => a + e.amount, 0)
+  return { sales: sales - returns, expenses, supplierPaid, supplierPayments, cashOut: cashOut + legacy, theoretical: sales - returns - cashOut - legacy }
 }
 
 export function closeCash(s: AppState, ctx: Ctx, date: string, physical: number, note: string) {
@@ -1035,6 +1184,45 @@ export function refreshAlerts(s: AppState, ctx: Ctx) {
   for (const n of s.notifications) {
     if (['out_of_stock', 'low_stock', 'expiry', 'expired', 'debt'].includes(n.type) && n.status !== 'processed' && !active.has(n.key)) n.status = 'processed'
   }
+  pruneNotifications(s)
+}
+
+/** Nombre de notifications traitées gardées : les plus anciennes sont supprimées pour garder l'application légère. */
+export const KEEP_NOTIFICATIONS = 15
+export function pruneNotifications(s: AppState) {
+  const done = s.notifications.filter((n) => n.status === 'processed').sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  if (done.length <= KEEP_NOTIFICATIONS) return
+  const drop = new Set(done.slice(KEEP_NOTIFICATIONS).map((n) => n.id))
+  s.notifications = s.notifications.filter((n) => !drop.has(n.id))
+}
+
+/** Heure de la réquisition quotidienne : « 17:00 » par défaut, vide = désactivée. */
+export const requisitionTime = (s: AppState) => s.settings.requisitionTime ?? '17:00'
+
+/** La réquisition du jour est due : heure passée et pas encore envoyée aujourd'hui. */
+export function requisitionDue(s: AppState, now = new Date()): boolean {
+  const t = requisitionTime(s)
+  if (!/^\d{2}:\d{2}$/.test(t)) return false
+  const hm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+  return hm >= t && !s.notifications.some((n) => n.key === `req:${todayISO(now)}`)
+}
+
+/** Alerte quotidienne : produits en rupture ou sous le seuil, à commander (lien vers Réapprovisionnement). */
+export function createRequisitionNotice(s: AppState, ctx: Ctx) {
+  const now = new Date(ctx.now), today = todayISO(now)
+  const key = `req:${today}`
+  if (s.notifications.some((n) => n.key === key)) return undefined
+  const received = new Set(s.lots.map((l) => l.productId))
+  let out = 0, low = 0
+  for (const p of s.products) {
+    if (!p.active || p.deletedAt || !received.has(p.id)) continue
+    const q = sellableQty(p.id, s.balances, s.lots, undefined, today)
+    if (q <= 0) out++; else if (q <= p.threshold) low++
+  }
+  const n: AppNotification = { id: uid('n_'), key, type: 'requisition', severity: out ? 'danger' : 'info', entityType: 'restock', entityId: today, status: 'unread', createdAt: ctx.now,
+    title: 'Réquisition du jour', body: out + low ? `${out + low} produit(s) à commander : ${out} en rupture, ${low} sous le seuil. Ouvrez Réapprovisionnement pour préparer la réquisition.` : 'Aucun produit à commander aujourd\'hui.' }
+  s.notifications.unshift(n)
+  return n
 }
 
 // ---------- Présence ----------
@@ -1096,6 +1284,32 @@ export const MOVEMENT_LABEL: MovementLabel = {
 }
 
 /** Saisie du prix de vente (ex. produits créés par import, prix « à fournir »). */
+/** Prix d'achat de référence (par unité de base) ; 0 le retire (on reprend alors celui du dernier lot). */
+export function setPurchasePrice(s: AppState, ctx: Ctx, productId: string, price: number) {
+  authorize(s, ctx, 'catalog.edit')
+  const p = getProduct(s, productId)
+  if (!(price >= 0)) throw new DomainError('VALIDATION_ERROR', "Prix d'achat invalide.")
+  const next = price > 0 ? price : undefined
+  if (p.purchasePriceBase === next) return
+  s.priceHistory.unshift({ id: uid('ph_'), productId, priceType: 'purchase', oldValue: p.purchasePriceBase ?? null, newValue: price, changedBy: ctx.actor.id, changedAt: ctx.now })
+  p.purchasePriceBase = next
+  p.updatedAt = ctx.now
+  audit(s, ctx, 'product.purchasePrice', 'product', productId, { name: p.name, price: next ?? null })
+}
+
+/** Prix au rabais (par unité de base) ; 0 ou vide le retire. Doit rester sous le prix normal. */
+export function setDiscountPrice(s: AppState, ctx: Ctx, productId: string, price: number) {
+  authorize(s, ctx, 'catalog.edit')
+  const p = getProduct(s, productId)
+  if (!(price >= 0)) throw new DomainError('VALIDATION_ERROR', 'Prix au rabais invalide.')
+  if (price > 0 && p.salePriceBase > 0 && price >= p.salePriceBase) throw new DomainError('VALIDATION_ERROR', 'Le prix au rabais doit être inférieur au prix normal.')
+  const next = price > 0 ? price : undefined
+  if (p.discountPriceBase === next) return
+  p.discountPriceBase = next
+  p.updatedAt = ctx.now
+  audit(s, ctx, 'product.discountPrice', 'product', productId, { name: p.name, price: next ?? null })
+}
+
 /** Change seulement la catégorie d'un produit (modification rapide depuis la liste). */
 export function setProductCategory(s: AppState, ctx: Ctx, productId: string, categoryId: string) {
   authorize(s, ctx, 'catalog.edit')
@@ -1116,6 +1330,8 @@ export function setSalePrice(s: AppState, ctx: Ctx, productId: string, price: nu
   if (p.salePriceBase === price) return
   s.priceHistory.unshift({ id: uid('ph_'), productId, priceType: 'sale', oldValue: p.salePriceBase || null, newValue: price, changedBy: ctx.actor.id, changedAt: ctx.now })
   p.salePriceBase = price
+  // Un rabais qui ne serait plus inférieur au nouveau prix est retiré.
+  if (p.discountPriceBase && p.discountPriceBase >= price) p.discountPriceBase = undefined
   p.updatedAt = ctx.now
   audit(s, ctx, 'product.price', 'product', productId, { name: p.name, price })
 }
