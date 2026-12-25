@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { TableImport } from './TableImport'
-import { Ban, CheckCircle2, FileSpreadsheet, Lock, Plus, Wallet, TrendingDown, TrendingUp, Truck, Scale } from 'lucide-react'
+import { Ban, Pencil, CheckCircle2, FileSpreadsheet, Lock, Plus, Wallet, TrendingDown, TrendingUp, Truck, Scale } from 'lucide-react'
 import { Badge, Button, Card, CardHeader, Confirm, Empty, Field, Input, Modal, PageHeader, Select, Table, Tabs, Textarea, cx } from '../components/ui'
 import { Donut } from '../components/charts'
 import { act, useStore } from '../data/store'
-import { addExpense, cancelExpense, cashSummary, closeCash } from '../data/services'
+import { addExpense, cancelExpense, cashSummary, closeCash, editExpense, invoiceBalance, paySupplierAccount } from '../data/services'
+import type { Expense } from '../domain/types'
 import { useCan } from '../data/selectors'
-import { EXPENSE_CATEGORIES, todayISO } from '../domain/rules'
+import { EXPENSE_CATEGORIES, SUPPLIER_PAYMENT_CATEGORY, todayISO } from '../domain/rules'
 import { dateFr, dateTimeFr, money } from '../domain/format'
 
 const CATS = EXPENSE_CATEGORIES
@@ -22,6 +23,7 @@ export function Cash() {
   const [importing, setImporting] = useState(false)
   const [newExp, setNewExp] = useState(!!params.get('depense'))
   const [cancel, setCancel] = useState<string | null>(null)
+  const [editing, setEditing] = useState<Expense | null>(null)
   const [closing, setClosing] = useState({ physical: '', note: '' })
   const [confirmClose, setConfirmClose] = useState(false)
 
@@ -52,8 +54,8 @@ export function Cash() {
               <div className="mt-5 grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {[
                   ['Ventes nettes', sum.sales, TrendingUp, 'text-success', '+'],
-                  ['Dépenses', sum.expenses, TrendingDown, 'text-danger', '−'],
-                  ['Paiements fournisseurs (espèces)', sum.supplierPayments, Truck, 'text-danger', '−'],
+                  [sum.supplierPaid ? `Dépenses (dont fournisseurs ${money(sum.supplierPaid)})` : 'Dépenses', sum.expenses, TrendingDown, 'text-danger', ''],
+                  ['Sorties de caisse (espèces)', sum.cashOut, Truck, 'text-danger', '−'],
                   ['Solde théorique', sum.theoretical, Scale, 'text-navy', '='],
                 ].map(([l, v, I, c, sign]) => {
                   const Icon = I as typeof Scale
@@ -120,10 +122,10 @@ export function Cash() {
                   <tr key={e.id} className={cx(e.status === 'cancelled' && 'opacity-40 line-through')}>
                     <td className="px-4 py-2.5 whitespace-nowrap text-slate-500">{dateFr(e.date)}</td>
                     <td className="px-4 py-2.5"><span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full" style={{ background: COLORS[CATS.indexOf(e.category)] ?? '#64748B' }} />{e.category}</span></td>
-                    <td className="px-4 py-2.5 text-slate-600">{e.note}</td>
+                    <td className="px-4 py-2.5 text-slate-600">{e.note}{e.method && <span className="ml-1.5 text-xs text-slate-400">· {e.method}</span>}{e.editedAt && <Badge tone="warning" className="ml-1.5">corrigée</Badge>}</td>
                     <td className="px-4 py-2.5 font-semibold tabular text-navy whitespace-nowrap">{money(e.amount)}</td>
                     <td className="px-4 py-2.5 text-slate-500 whitespace-nowrap">{s.users.find((u) => u.id === e.createdBy)?.displayName}</td>
-                    <td className="px-4 py-2.5">{e.status === 'active' && can('cash.close') && !s.cashClosures.some((c) => c.date === e.date) && <Button size="sm" variant="ghost" title="Annuler" onClick={() => setCancel(e.id)}><Ban className="size-4" /></Button>}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">{e.status === 'active' && can('cash.close') && !s.cashClosures.some((c) => c.date === e.date) && <><Button size="sm" variant="ghost" title="Modifier" aria-label="Modifier la dépense" onClick={() => setEditing(e)}><Pencil className="size-4" /></Button><Button size="sm" variant="ghost" title="Annuler" onClick={() => setCancel(e.id)}><Ban className="size-4" /></Button></>}</td>
                   </tr>
                 ))}
               </Table>
@@ -136,8 +138,9 @@ export function Cash() {
         </div>
       )}
 
+      {editing && <ExpenseModal expense={editing} onClose={() => setEditing(null)} />}
       {newExp && <ExpenseModal onClose={() => { setNewExp(false); if (params.get('depense')) setParams({}) }} />}
-      <Confirm open={!!cancel} onClose={() => setCancel(null)} danger title="Annuler cette dépense ?" text="La dépense est conservée avec le statut « annulée » (pas de suppression)." confirmLabel="Annuler la dépense"
+      <Confirm open={!!cancel} onClose={() => setCancel(null)} danger title="Annuler cette dépense ?" text="La dépense est conservée avec le statut « annulée » (pas de suppression). Un paiement fournisseur annulé est retiré de la facture : la dette revient." confirmLabel="Annuler la dépense"
         onConfirm={() => { act((d, c) => cancelExpense(d, c, cancel!), { success: 'Dépense annulée.' }); setCancel(null) }} />
       <Confirm open={confirmClose} onClose={() => setConfirmClose(false)} title={`Clôturer la caisse du ${dateFr(date)} ?`}
         text={<>Solde théorique {money(sum.theoretical)} · physique {money(physical)} · écart <b>{money(diff)}</b>. Cette opération est définitive et tracée.</>}
@@ -146,18 +149,35 @@ export function Cash() {
   )
 }
 
-function ExpenseModal({ onClose }: { onClose: () => void }) {
-  const [f, setF] = useState({ category: CATS[0], amount: '', date: todayISO(), note: '' })
+function ExpenseModal({ onClose, expense }: { onClose: () => void; expense?: Expense }) {
+  const s = useStore((x) => x)
+  const can = useCan()
+  const [f, setF] = useState({ category: expense?.category ?? CATS[1], amount: expense ? String(expense.amount) : '', date: expense?.date ?? todayISO(), note: expense?.note ?? '', supplierId: '', method: 'Espèces' })
+  const supplierPay = !expense && f.category === SUPPLIER_PAYMENT_CATEGORY
+  const due = (id: string) => s.invoices.filter((i) => i.supplierId === id && i.status === 'validated').reduce((a, i) => a + invoiceBalance(i), 0)
+  const withDebt = s.suppliers.filter((x) => due(x.id) > 0)
+  const ok = supplierPay ? !!f.supplierId && Number(f.amount) > 0 && can('invoice.validate') : !!f.amount && !!f.note.trim()
   return (
-    <Modal open onClose={onClose} title="Nouvelle dépense"
-      footer={<><Button variant="secondary" onClick={onClose}>Annuler</Button><Button disabled={!f.amount || !f.note.trim()} onClick={() => {
-        if (act((d, c) => addExpense(d, c, { ...f, amount: Number(f.amount) }), { success: 'Dépense enregistrée.' }) !== undefined) onClose()
+    <Modal open onClose={onClose} title={expense ? 'Modifier la dépense' : 'Nouvelle dépense'}
+      footer={<><Button variant="secondary" onClick={onClose}>Annuler</Button><Button disabled={!ok} onClick={() => {
+        const r = expense ? act((d, c) => editExpense(d, c, expense.id, { category: f.category, amount: Number(f.amount), date: f.date, note: f.note }), { success: 'Dépense corrigée.' })
+          : supplierPay ? act((d, c) => paySupplierAccount(d, c, f.supplierId, Number(f.amount), f.method), { success: 'Paiement fournisseur enregistré : dette mise à jour.' })
+          : act((d, c) => addExpense(d, c, { category: f.category, amount: Number(f.amount), date: f.date, note: f.note }), { success: 'Dépense enregistrée.' })
+        if (r !== undefined) onClose()
       }}>Enregistrer</Button></>}>
       <div className="grid sm:grid-cols-2 gap-4">
-        <Field label="Catégorie"><Select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{CATS.map((c) => <option key={c}>{c}</option>)}</Select></Field>
-        <Field label="Date"><Input type="date" value={f.date} max={todayISO()} onChange={(e) => setF({ ...f, date: e.target.value })} /></Field>
-        <Field label="Montant (FC)" className="sm:col-span-2"><Input type="number" inputMode="numeric" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} className="h-12 text-lg font-semibold" /></Field>
-        <Field label="Motif" className="sm:col-span-2"><Textarea value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
+        <Field label="Catégorie"><Select value={f.category} disabled={!!expense?.paymentId} onChange={(e) => setF({ ...f, category: e.target.value })}>{CATS.map((c) => <option key={c}>{c}</option>)}</Select></Field>
+        {supplierPay ? <>
+          <Field label="Fournisseur"><Select value={f.supplierId} onChange={(e) => setF({ ...f, supplierId: e.target.value })}><option value="">— Choisir —</option>{withDebt.map((x) => <option key={x.id} value={x.id}>{x.name} · dû {money(due(x.id))}</option>)}</Select></Field>
+          <Field label="Montant (FC)" hint={f.supplierId ? `Solde dû : ${money(due(f.supplierId))} — réparti sur les factures impayées` : undefined}><Input type="number" inputMode="numeric" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} className="h-12 text-lg font-semibold" /></Field>
+          <Field label="Payé par"><Select value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })}>{['Espèces', 'Virement', 'Chèque', 'Mobile money'].map((m) => <option key={m}>{m}</option>)}</Select></Field>
+          {!can('invoice.validate') && <p className="sm:col-span-2 text-sm text-warning">Le paiement des fournisseurs est réservé au responsable.</p>}
+          {!withDebt.length && <p className="sm:col-span-2 text-sm text-slate-500">Aucun fournisseur n'a de facture impayée.</p>}
+        </> : <>
+          <Field label="Date"><Input type="date" value={f.date} max={todayISO()} onChange={(e) => setF({ ...f, date: e.target.value })} /></Field>
+          <Field label="Montant (FC)" className="sm:col-span-2"><Input type="number" inputMode="numeric" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} className="h-12 text-lg font-semibold" /></Field>
+          <Field label="Motif" className="sm:col-span-2"><Textarea value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
+        </>}
       </div>
     </Modal>
   )

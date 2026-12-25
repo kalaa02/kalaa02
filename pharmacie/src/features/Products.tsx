@@ -10,6 +10,7 @@ import { ResetStockModal, SelectionBar } from './ResetStock'
 import { CameraScanner } from '../components/CameraScanner'
 import { findByCode } from '../domain/gs1'
 import { getState, toast } from '../data/store'
+import { OVERSTOCK_FACTOR, stockLevel } from '../domain/urgency'
 import { Badge, Button, Card, UrgencyBadge, UrgencyLegend, cx, Empty, Input, PageHeader, Progress, Select, Table, Tabs } from '../components/ui'
 import { useStore } from '../data/store'
 import { productLabel, useCan, usePurchaseCosts, useStockMap } from '../data/selectors'
@@ -18,7 +19,7 @@ import { money } from '../domain/format'
 import type { Product } from '../domain/types'
 import { downloadCsv } from '../utils/export'
 
-type Filter = 'all' | 'perime' | 'rupture' | 'peremption' | 'seuil' | 'controle' | 'inactif'
+type Filter = 'all' | 'perime' | 'rupture' | 'peremption' | 'seuil' | 'bientot' | 'surstock' | 'controle' | 'inactif'
 
 export function Products() {
   const s = useStore((x) => x)
@@ -71,6 +72,8 @@ export function Products() {
     peremption: live.filter((p) => p.active && (lotState.get(p.id)?.soon ?? 0) > 0).length,
     rupture: live.filter((p) => p.active && (stock.get(p.id) ?? 0) <= 0).length,
     seuil: live.filter((p) => p.active && (stock.get(p.id) ?? 0) > 0 && (stock.get(p.id) ?? 0) <= p.threshold).length,
+    bientot: live.filter((p) => p.active && stockLevel(stock.get(p.id) ?? 0, p.threshold) === 'near_low').length,
+    surstock: live.filter((p) => p.active && stockLevel(stock.get(p.id) ?? 0, p.threshold) === 'overstock').length,
     controle: live.filter((p) => p.controlled).length,
     inactif: live.filter((p) => !p.active).length,
   }), [live, stock, lotState])
@@ -82,6 +85,8 @@ export function Products() {
       if (filter === 'inactif' ? p.active : !p.active) return false
       if (filter === 'rupture' && st > 0) return false
       if (filter === 'seuil' && !(st > 0 && st <= p.threshold)) return false
+      if (filter === 'bientot' && stockLevel(st, p.threshold) !== 'near_low') return false
+      if (filter === 'surstock' && stockLevel(st, p.threshold) !== 'overstock') return false
       if (filter === 'controle' && !p.controlled) return false
       if (filter === 'perime' && !lotState.get(p.id)?.expired) return false
       if (filter === 'peremption' && !lotState.get(p.id)?.soon) return false
@@ -113,6 +118,8 @@ export function Products() {
             { value: 'rupture', label: 'Ruptures', count: counts.rupture },
             { value: 'peremption', label: 'Péremption proche', count: counts.peremption },
             { value: 'seuil', label: 'Sous seuil', count: counts.seuil },
+            { value: 'bientot', label: 'Bientôt au seuil', count: counts.bientot },
+            { value: 'surstock', label: 'Surstock', count: counts.surstock },
             { value: 'controle', label: 'Contrôlés', count: counts.controle },
             { value: 'inactif', label: 'Inactifs', count: counts.inactif },
           ]} />
@@ -144,7 +151,8 @@ export function Products() {
               const st = stock.get(p.id) ?? 0
               const c = s.categories.find((x) => x.id === p.categoryId)
               const def = (p.units.find((u) => u.isDefaultSaleUnit) ?? p.units[0]).unitType
-              const tone = st <= 0 ? 'purple' : st <= p.threshold ? 'yellow' : 'success'
+              const level = stockLevel(st, p.threshold)
+              const tone = ({ out_of_stock: 'purple', low_stock: 'yellow', near_low: 'lime', overstock: 'indigo' } as const)[level as 'out_of_stock'] ?? 'success'
               const ls = lotState.get(p.id)
               return (
                 <tr key={p.id} className={cx('hover:bg-slate-50', !editMode && 'cursor-pointer')} onClick={() => { if (!editMode) nav(`/produits/${p.id}`) }}>
@@ -171,11 +179,11 @@ export function Products() {
                   <td className={cx('px-4 py-3', !editMode && 'w-56')}>
                     {editMode && can('stock.adjust') ? <StockCell s={s} p={p} qty={st} editable pending={pendingExpiry[p.id] ?? ''} onOpen={() => nav(`/produits/${p.id}`)} /> : <>
                     <div className="flex justify-between text-xs mb-1"><span className="font-semibold text-navy tabular">{st} u.</span><span className="text-slate-400">{describeQty(p, st)}</span></div>
-                    <Progress value={(st / Math.max(1, p.threshold * 3)) * 100} tone={tone} /></>}
+                    <Progress value={(st / Math.max(1, p.threshold * OVERSTOCK_FACTOR)) * 100} tone={tone} /></>}
                   </td>
                   <td className="px-4 py-3"><div className="flex flex-col items-start gap-1">
                     {ls?.expired ? <UrgencyBadge kind="expired">Périmé{ls.expired > 1 ? ` · ${ls.expired} lots` : ''}</UrgencyBadge> : null}
-                    <UrgencyBadge kind={st <= 0 ? 'out_of_stock' : st <= p.threshold ? 'low_stock' : 'ok'} />
+                    <UrgencyBadge kind={level} />
                     {ls?.soon ? <UrgencyBadge kind="expiry">Péremption proche{ls.soon > 1 ? ` · ${ls.soon} lots` : ''}</UrgencyBadge> : null}
                   </div></td>
                 </tr>

@@ -1,3 +1,4 @@
+import { stockLevel } from '../domain/urgency'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
@@ -29,6 +30,7 @@ export function Dashboard() {
     const cash = cashSummary(s, today)
     const out = s.products.filter((p) => p.active && (stock.get(p.id) ?? 0) <= 0)
     const low = s.products.filter((p) => p.active && (stock.get(p.id) ?? 0) > 0 && (stock.get(p.id) ?? 0) <= p.threshold)
+    const near = s.products.filter((p) => p.active && !p.deletedAt && stockLevel(stock.get(p.id) ?? 0, p.threshold) === 'near_low').length
     const expiring = s.notifications.filter((n) => n.type === 'expiry' && n.status !== 'processed')
     const expired = s.notifications.filter((n) => n.type === 'expired' && n.status !== 'processed')
     const debt = s.invoices.filter((i) => i.status === 'validated').reduce((a, i) => a + Math.max(0, i.total - i.payments.reduce((b, p) => b + p.amount, 0)), 0)
@@ -41,7 +43,7 @@ export function Dashboard() {
       .map(([id, v]) => { const p = s.products.find((x) => x.id === id)!; return { label: productLabel(p), value: v, color: s.categories.find((c) => c.id === p.categoryId)?.color } })
     const week = days.slice(-7).reduce((a, d) => a + d.total, 0)
     const prevWeek = days.slice(-14, -7).reduce((a, d) => a + d.total, 0)
-    return { days, t, y, cash, out, low, expiring, expired, debt, topList, week, prevWeek, value: stockValue(s) }
+    return { days, t, y, cash, out, low, near, expiring, expired, debt, topList, week, prevWeek, value: stockValue(s) }
   }, [s, stock, today, fin])
 
   const alerts = s.notifications.filter((n) => n.status !== 'processed').sort((a, b) => URGENCY[a.type].rank - URGENCY[b.type].rank || b.createdAt.localeCompare(a.createdAt)).slice(0, 6)
@@ -87,7 +89,7 @@ export function Dashboard() {
         <Stat label="Périmés en stock" value={data.expired.length} icon={CalendarX} tone="red" hint="lots à retirer" onClick={() => nav('/produits?filtre=perime')} />
         <Stat label="Ruptures" value={data.out.length} icon={PackageX} tone="purple" hint="produits" onClick={() => nav('/produits?filtre=rupture')} />
         <Stat label="Péremption proche" value={data.expiring.length} icon={CalendarClock} tone="orange" hint={`lots ≤ ${s.settings.expiryAlertDays} j`} onClick={() => nav('/produits?filtre=peremption')} />
-        <Stat label="Sous le seuil" value={data.low.length} icon={AlertOctagon} tone="yellow" hint="produits" onClick={() => nav('/produits?filtre=seuil')} />
+        <Stat label="Sous le seuil" value={data.low.length} icon={AlertOctagon} tone="yellow" hint={data.near ? <button type="button" className="rounded-full bg-lime-100 px-1.5 text-lime-800 ring-1 ring-lime-300" onClick={(e) => { e.stopPropagation(); nav('/produits?filtre=bientot') }}>+ {data.near} bientôt au seuil</button> : 'produits'} onClick={() => nav('/produits?filtre=seuil')} />
       </div>
 
       <DailyRevenue s={s} />

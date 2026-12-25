@@ -203,3 +203,28 @@ describe('notifications et réquisition', () => {
     expect(s.priceHistory[0]).toMatchObject({ priceType: 'purchase', newValue: 30 })
   })
 })
+
+describe('fournisseurs : paiements = dépenses, totaux par mois', () => {
+  it('acompte à la réception, paiement réparti, annulation et correction', () => {
+    const { s, ctx, loc, p } = setup()
+    const sup = S.saveSupplier(s, ctx, { name: 'Nouveau Fournisseur', phone: '' })
+    expect(() => S.saveSupplier(s, ctx, { name: 'nouveau fournisseur', phone: '' })).toThrow()
+    const mk = (n: string, qty: number, paid = 0) => { const d = S.saveInvoiceDraft(s, ctx, { supplierId: sup.id, invoiceNumber: n, invoiceDate: ctx.now.slice(0, 10), locationId: loc, declaredTotal: 0, discount: 0, discountPct: 5, paidOnReceipt: paid, paidMethod: 'Espèces',
+      lines: [{ productId: p.id, quantityBase: qty, purchasePriceBase: 10, expiryDate: y(1) }] }); return S.validateInvoice(s, ctx, d.id) }
+    const a = mk('A1', 100, 400) // 1000 FC, acompte 400
+    const b = mk('B1', 50)       // 500 FC à crédit
+    expect(a.discountPct).toBe(5)
+    expect(s.expenses.filter((e) => e.paymentId)).toHaveLength(1)
+    expect(S.cashSummary(s, ctx.now.slice(0, 10))).toMatchObject({ expenses: 400, supplierPaid: 400, cashOut: 400 })
+    S.paySupplierAccount(s, ctx, sup.id, 800, 'Virement') // 600 sur A1, 200 sur B1
+    expect(S.invoiceBalance(a)).toBe(0); expect(S.invoiceBalance(b)).toBe(300)
+    expect(S.cashSummary(s, ctx.now.slice(0, 10))).toMatchObject({ expenses: 1200, cashOut: 400 })
+    expect(S.supplierPaymentsByMonth(s).get(sup.id)!.get(ctx.now.slice(0, 7))).toBe(1200)
+    expect(() => S.paySupplierAccount(s, ctx, sup.id, 1000, 'Espèces')).toThrow()
+    const last = s.expenses.find((e) => e.invoiceId === b.id)!
+    S.editExpense(s, ctx, last.id, { category: 'Divers', amount: 250, date: last.date, note: last.note })
+    expect(S.invoiceBalance(b)).toBe(250); expect(last.category).toBe('Paiement fournisseur')
+    S.cancelExpense(s, ctx, last.id)
+    expect(S.invoiceBalance(b)).toBe(500)
+  })
+})

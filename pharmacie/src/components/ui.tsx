@@ -208,8 +208,8 @@ export function Table({ head, children, className }: { head: ReactNode[]; childr
   )
 }
 
-export function Progress({ value, tone = 'primary' }: { value: number; tone?: 'primary' | 'warning' | 'danger' | 'success' | 'purple' | 'yellow' }) {
-  const c = { primary: 'bg-primary', warning: 'bg-warning', danger: 'bg-danger', success: 'bg-success', purple: 'bg-violet-600', yellow: 'bg-yellow-400' }[tone]
+export function Progress({ value, tone = 'primary' }: { value: number; tone?: 'primary' | 'warning' | 'danger' | 'success' | 'purple' | 'yellow' | 'lime' | 'indigo' }) {
+  const c = { primary: 'bg-primary', warning: 'bg-warning', danger: 'bg-danger', success: 'bg-success', purple: 'bg-violet-600', yellow: 'bg-yellow-400', lime: 'bg-lime-500', indigo: 'bg-indigo-500' }[tone]
   return <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden"><div className={cx('h-full rounded-full transition-all', c)} style={{ width: `${Math.max(2, Math.min(100, value))}%` }} /></div>
 }
 

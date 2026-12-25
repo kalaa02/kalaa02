@@ -217,8 +217,12 @@ export interface Invoice {
   fromOcr?: boolean
   /** Remise globale en CDF (ex. 5 % Prince Pharma) */
   discount?: number
+  /** Remise saisie en pourcentage (la remise en FC en est déduite automatiquement) */
+  discountPct?: number
   /** Montant déjà réglé à la réception, enregistré comme paiement à la validation */
   paidOnReceipt?: number
+  /** Mode de ce règlement (Espèces, Virement, Chèque) */
+  paidMethod?: string
   notes?: string[]
   importedFrom?: string
 }
@@ -232,6 +236,14 @@ export interface Expense {
   createdBy: string
   createdAt: string
   status: 'active' | 'cancelled'
+  /** Dépense créée par un paiement fournisseur (comptée dans le total des dépenses et sur la page du fournisseur) */
+  supplierId?: string
+  invoiceId?: string
+  paymentId?: string
+  /** Mode de règlement du paiement fournisseur (Espèces, Virement…) */
+  method?: string
+  editedBy?: string
+  editedAt?: string
 }
 
 export interface CashClosure {

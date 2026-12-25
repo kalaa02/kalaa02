@@ -2,9 +2,9 @@
 // Si une fonction lève une DomainError, le brouillon est abandonné (aucune écriture partielle).
 import type {
   AppNotification, AppState, Category, Invoice, InvoiceLine, InventorySession, Lot, MovementType, PackagingPreset, Product, ProductUnit, Role, Sale, SaleItem,
-  StockMovement, UnitType, User,
+  StockMovement, Supplier, UnitType, User,
 } from '../domain/types'
-import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice, unitWord, linePrice } from '../domain/rules'
+import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice, unitWord, linePrice, SUPPLIER_PAYMENT_CATEGORY } from '../domain/rules'
 import { uid } from '../domain/format'
 import { codeKey, findByCode, productCode } from '../domain/gs1'
 
@@ -611,7 +611,7 @@ export function archiveExpiredLots(s: AppState, ctx: Ctx): number {
 // ---------- Achats ----------
 export interface InvoiceDraft {
   supplierId: string; invoiceNumber: string; invoiceDate: string; locationId: string; declaredTotal: number
-  lines: (Omit<InvoiceLine, 'id'> & { id?: string })[]; fromOcr?: boolean; discount?: number; paidOnReceipt?: number; notes?: string[]
+  lines: (Omit<InvoiceLine, 'id'> & { id?: string })[]; fromOcr?: boolean; discount?: number; discountPct?: number; paidOnReceipt?: number; paidMethod?: string; notes?: string[]
 }
 
 export const invoiceGross = (lines: { quantityBase: number; purchasePriceBase: number }[]) =>
@@ -669,8 +669,7 @@ export function validateInvoice(s: AppState, ctx: Ctx, id: string): Invoice {
     if (!last || last.newValue !== cost)
       s.priceHistory.unshift({ id: uid('ph_'), productId: l.productId, priceType: 'purchase', oldValue: last?.newValue ?? null, newValue: cost, sourceId: inv.id, changedBy: ctx.actor.id, changedAt: ctx.now })
   }
-  if ((inv.paidOnReceipt ?? 0) > 0)
-    inv.payments.push({ id: uid('pay_'), amount: Math.min(inv.paidOnReceipt!, inv.total), paidAt: ctx.now, method: 'Payé à la réception', createdBy: ctx.actor.id })
+  if ((inv.paidOnReceipt ?? 0) > 0) paySupplier(s, ctx, inv, Math.min(inv.paidOnReceipt!, inv.total), inv.paidMethod || 'Payé à la réception')
   inv.status = 'validated'
   inv.validatedBy = ctx.actor.id
   inv.validatedAt = ctx.now
@@ -749,7 +748,7 @@ export function editValidatedInvoice(s: AppState, ctx: Ctx, id: string, d: Invoi
   }
   Object.assign(inv, {
     supplierId: d.supplierId, invoiceNumber: d.invoiceNumber.trim(), invoiceDate: d.invoiceDate, declaredTotal: d.declaredTotal,
-    discount: d.discount, lines: newLines, total, notes: d.notes ?? inv.notes,
+    discount: d.discount, discountPct: d.discountPct, lines: newLines, total, notes: d.notes ?? inv.notes,
   })
   audit(s, ctx, 'invoice.edit', 'invoice', inv.id, { number: inv.invoiceNumber, total, lines: newLines.length })
   return inv
@@ -896,8 +895,69 @@ export function registerPayment(s: AppState, ctx: Ctx, invoiceId: string, amount
   if (!inv || inv.status !== 'validated') throw new DomainError('VALIDATION_ERROR', 'Seule une facture validée peut être réglée.')
   if (!(amount > 0)) throw new DomainError('VALIDATION_ERROR', 'Montant invalide.')
   if (amount > invoiceBalance(inv)) throw new DomainError('PAYMENT_EXCEEDS_BALANCE', 'Le paiement dépasse le solde dû.')
-  inv.payments.push({ id: uid('pay_'), amount, paidAt: ctx.now, method, createdBy: ctx.actor.id })
+  paySupplier(s, ctx, inv, amount, method)
   audit(s, ctx, 'supplier_payment.create', 'invoice', inv.id, { amount, method })
+}
+
+/** Paiement fournisseur : ajouté à la facture ET enregistré comme dépense « Paiement fournisseur ». */
+function paySupplier(s: AppState, ctx: Ctx, inv: Invoice, amount: number, method: string) {
+  const payId = uid('pay_')
+  inv.payments.push({ id: payId, amount, paidAt: ctx.now, method, createdBy: ctx.actor.id })
+  const sup = s.suppliers.find((x) => x.id === inv.supplierId)
+  s.expenses.unshift({
+    id: uid('exp_'), category: SUPPLIER_PAYMENT_CATEGORY, amount, date: dayOf(ctx.now), note: `${sup?.name ?? 'Fournisseur'} · facture ${inv.invoiceNumber || '—'}`,
+    createdBy: ctx.actor.id, createdAt: ctx.now, status: 'active', supplierId: inv.supplierId, invoiceId: inv.id, paymentId: payId, method,
+  })
+}
+
+/** Paiement d'un fournisseur sans choisir la facture : réparti sur ses factures impayées, de la plus ancienne à la plus récente. */
+export function paySupplierAccount(s: AppState, ctx: Ctx, supplierId: string, amount: number, method: string) {
+  authorize(s, ctx, 'invoice.validate')
+  if (!(amount > 0)) throw new DomainError('VALIDATION_ERROR', 'Montant invalide.')
+  // plus ancienne d'abord (à date égale : la première saisie, les factures récentes étant en tête de liste)
+  const open = s.invoices.map((inv, k) => ({ inv, k })).filter(({ inv: i }) => i.supplierId === supplierId && i.status === 'validated' && invoiceBalance(i) > 0)
+    .sort((a, b) => a.inv.invoiceDate.localeCompare(b.inv.invoiceDate) || b.k - a.k).map((x) => x.inv)
+  const due = open.reduce((a, i) => a + invoiceBalance(i), 0)
+  if (!open.length) throw new DomainError('VALIDATION_ERROR', 'Ce fournisseur n’a aucune facture impayée.')
+  if (amount > due + 0.5) throw new DomainError('PAYMENT_EXCEEDS_BALANCE', `Le paiement dépasse le solde dû (${Math.round(due)} FC).`)
+  let left = amount
+  for (const inv of open) {
+    if (left <= 0) break
+    const part = Math.min(left, invoiceBalance(inv))
+    paySupplier(s, ctx, inv, Math.round(part * 100) / 100, method)
+    left -= part
+  }
+  audit(s, ctx, 'supplier_payment.create', 'supplier', supplierId, { amount, method })
+}
+
+/** Total payé à chaque fournisseur, par mois (AAAA-MM). */
+export function supplierPaymentsByMonth(s: AppState): Map<string, Map<string, number>> {
+  const m = new Map<string, Map<string, number>>()
+  for (const inv of s.invoices) for (const p of inv.payments) {
+    const row = m.get(inv.supplierId) ?? new Map<string, number>()
+    const k = dayOf(p.paidAt).slice(0, 7)
+    row.set(k, (row.get(k) ?? 0) + p.amount)
+    m.set(inv.supplierId, row)
+  }
+  return m
+}
+
+export function saveSupplier(s: AppState, ctx: Ctx, f: { name: string; phone: string; email?: string; address?: string; contactName?: string }, id?: string): Supplier {
+  authorize(s, ctx, id ? 'catalog.edit' : 'invoice.create')
+  if (!f.name.trim()) throw new DomainError('VALIDATION_ERROR', 'Le nom du fournisseur est obligatoire.')
+  if (s.suppliers.some((x) => x.id !== id && x.name.trim().toUpperCase() === f.name.trim().toUpperCase())) throw new DomainError('VALIDATION_ERROR', 'Ce fournisseur existe déjà.')
+  const clean = { name: f.name.trim(), phone: f.phone.trim(), email: f.email?.trim() || undefined, address: f.address?.trim() || undefined, contactName: f.contactName?.trim() || undefined }
+  if (id) {
+    const sup = s.suppliers.find((x) => x.id === id)
+    if (!sup) throw new DomainError('NOT_FOUND', 'Fournisseur introuvable.')
+    Object.assign(sup, clean)
+    audit(s, ctx, 'supplier.update', 'supplier', id, { name: clean.name })
+    return sup
+  }
+  const sup: Supplier = { id: uid('sup_'), ...clean, active: true, createdAt: ctx.now }
+  s.suppliers.push(sup)
+  audit(s, ctx, 'supplier.create', 'supplier', sup.id, { name: clean.name })
+  return sup
 }
 
 export function supplierReturn(s: AppState, ctx: Ctx, args: { lotId: string; locationId: string; quantityBase: number; reason: string }) {
@@ -926,15 +986,45 @@ export function cancelExpense(s: AppState, ctx: Ctx, id: string) {
   if (!e || e.status !== 'active') throw new DomainError('NOT_FOUND', 'Dépense introuvable.')
   if (s.cashClosures.some((c) => c.date === e.date)) throw new DomainError('VALIDATION_ERROR', 'La caisse de ce jour est clôturée.')
   e.status = 'cancelled'
+  // Paiement fournisseur annulé : retiré de la facture (le solde dû revient)
+  if (e.paymentId) { const inv = s.invoices.find((i) => i.id === e.invoiceId); if (inv) inv.payments = inv.payments.filter((p) => p.id !== e.paymentId) }
   audit(s, ctx, 'expense.cancel', 'expense', id, { amount: e.amount })
+}
+
+/** Le Responsable corrige une dépense (catégorie, montant, date, motif). */
+export function editExpense(s: AppState, ctx: Ctx, id: string, f: { category: string; amount: number; date: string; note: string }) {
+  authorize(s, ctx, 'cash.close')
+  const e = s.expenses.find((x) => x.id === id)
+  if (!e || e.status !== 'active') throw new DomainError('NOT_FOUND', 'Dépense introuvable.')
+  if (!(f.amount > 0)) throw new DomainError('VALIDATION_ERROR', 'Le montant doit être positif.')
+  if (!f.note.trim()) throw new DomainError('VALIDATION_ERROR', 'Le motif est obligatoire.')
+  if ([e.date, f.date].some((d) => s.cashClosures.some((c) => c.date === d))) throw new DomainError('VALIDATION_ERROR', 'La caisse de ce jour est clôturée.')
+  if (e.paymentId) {
+    const inv = s.invoices.find((i) => i.id === e.invoiceId)
+    const pay = inv?.payments.find((p) => p.id === e.paymentId)
+    if (inv && pay) {
+      if (f.amount > invoiceBalance(inv) + pay.amount + 0.5) throw new DomainError('PAYMENT_EXCEEDS_BALANCE', 'Le paiement dépasse le solde dû de la facture.')
+      pay.amount = f.amount
+    }
+    f = { ...f, category: SUPPLIER_PAYMENT_CATEGORY }
+  }
+  const before = { amount: e.amount, category: e.category, date: e.date, note: e.note }
+  Object.assign(e, { ...f, note: f.note.trim(), editedBy: ctx.actor.id, editedAt: ctx.now })
+  audit(s, ctx, 'expense.edit', 'expense', id, { before, after: f })
 }
 
 export function cashSummary(s: AppState, date: string) {
   const sales = s.sales.filter((x) => dayOf(x.createdAt) === date).reduce((a, x) => a + x.total, 0)
   const returns = s.customerReturns.filter((r) => dayOf(r.createdAt) === date).reduce((a, r) => a + r.amount, 0)
-  const expenses = s.expenses.filter((e) => e.status === 'active' && e.date === date).reduce((a, e) => a + e.amount, 0)
+  const day = s.expenses.filter((e) => e.status === 'active' && e.date === date)
+  // Les paiements fournisseurs sont des dépenses (total des dépenses) ; seuls ceux payés en espèces sortent de la caisse.
+  const expenses = day.reduce((a, e) => a + e.amount, 0)
+  const cashOut = day.filter((e) => !e.paymentId || e.method === 'Espèces').reduce((a, e) => a + e.amount, 0)
+  const linked = new Set(s.expenses.map((e) => e.paymentId).filter(Boolean))
   const supplierPayments = s.invoices.flatMap((i) => i.payments).filter((p) => dayOf(p.paidAt) === date && p.method === 'Espèces').reduce((a, p) => a + p.amount, 0)
-  return { sales: sales - returns, expenses, supplierPayments, theoretical: sales - returns - expenses - supplierPayments }
+  const legacy = s.invoices.flatMap((i) => i.payments).filter((p) => !linked.has(p.id) && dayOf(p.paidAt) === date && p.method === 'Espèces').reduce((a, p) => a + p.amount, 0)
+  const supplierPaid = day.filter((e) => e.paymentId).reduce((a, e) => a + e.amount, 0)
+  return { sales: sales - returns, expenses, supplierPaid, supplierPayments, cashOut: cashOut + legacy, theoretical: sales - returns - cashOut - legacy }
 }
 
 export function closeCash(s: AppState, ctx: Ctx, date: string, physical: number, note: string) {

@@ -7,7 +7,7 @@ import type { AppState, Product, ProductUnit, UnitType } from '../domain/types'
 import { DomainError, EXPENSE_CATEGORIES, dayOf, normalize, similarity, todayISO } from '../domain/rules'
 import { uid } from '../domain/format'
 import { matchProduct } from '../domain/journalText'
-import { addExpense, addOpeningStock, can, createJournalSale, previewSale, saveProduct, updateLotInfo, validateInvoice, type Ctx, type JournalLine } from './services'
+import { addExpense, addOpeningStock, can, createJournalSale, previewSale, saveProduct, setPurchasePrice, updateLotInfo, validateInvoice, type Ctx, type JournalLine } from './services'
 import { findProductByName, guessForm, importInvoices, type ImportInvoice } from './importInvoices'
 
 export type TableKind = 'products' | 'sales' | 'invoices' | 'expenses'
@@ -416,6 +416,14 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
         const factor = p.units.find((u) => u.unitType === unit)!.factorToBaseUnit
         const cost = parseAmount(v.cost)
         addOpeningStock(s, ctx, { productId: p.id, quantityBase: r.qty * factor, expiryDate: r.expiry, purchasePriceBase: cost > 0 ? cost / factor : 0, locationId: opts.locationId })
+      }
+      // Prix d'achat : gardé comme prix de référence (marge, réquisition), même sans stock importé
+      const cost = parseAmount(v.cost)
+      if (cost > 0 && can(s, ctx.actor, 'catalog.edit')) {
+        const su = parseUnit(v.stockUnit)
+        const unit = su && p.units.some((u) => u.unitType === su) ? su : p.units.some((u) => u.unitType === 'box') ? 'box' : p.units[0].unitType
+        const base = Math.round((cost / p.units.find((u) => u.unitType === unit)!.factorToBaseUnit) * 100) / 100
+        if (p.purchasePriceBase !== base) setPurchasePrice(s, ctx, p.id, base)
       }
     }
     res.detail.push(`${res.created} produit(s) créé(s), ${res.updated} mis à jour.`)

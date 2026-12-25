@@ -1,3 +1,4 @@
+import { stockLevel } from '../domain/urgency'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { FileText, Printer, Share2, Sparkles, TrendingDown } from 'lucide-react'
@@ -61,7 +62,7 @@ export function Restock() {
               return (
                 <tr key={r.p.id} className="hover:bg-slate-50">
                   <td className="px-4 py-3"><Link to={`/produits/${r.p.id}`} className="font-medium text-navy hover:text-primary">{productLabel(r.p)}</Link><p className="text-xs text-slate-500">seuil {r.p.threshold} u.</p></td>
-                  <td className="px-4 py-3"><UrgencyBadge kind={r.st <= 0 ? 'out_of_stock' : r.st <= r.p.threshold ? 'low_stock' : 'ok'}>{r.st} u.</UrgencyBadge></td>
+                  <td className="px-4 py-3"><UrgencyBadge kind={stockLevel(r.st, r.p.threshold)}>{r.st} u.</UrgencyBadge></td>
                   <td className="px-4 py-3"><Sparkline values={r.weekly} /></td>
                   <td className="px-4 py-3 tabular text-slate-600">{r.dailyAvg.toFixed(1)}</td>
                   <td className="px-4 py-3">{r.daysLeft === null ? <span className="text-slate-400">—</span> : <span className={cx('font-medium tabular', r.daysLeft < 7 ? 'text-danger' : r.daysLeft < 15 ? 'text-warning' : 'text-slate-600')}>{r.daysLeft} j</span>}</td>
