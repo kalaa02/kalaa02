@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App'
 import { getState } from './data/store'
+import { applyTextSize } from './app/textSize'
+
+applyTextSize()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -8,6 +8,7 @@ import { Avatar, Badge, cx } from '../components/ui'
 import { act, getState, isForcedOffline, logout, setForcedOffline, useOnline, useStore, useToasts } from '../data/store'
 import { useCan, useMe } from '../data/selectors'
 import { GlobalSearch } from './GlobalSearch'
+import { TextSizeControl } from './textSize'
 import { activeGrants, createRequisitionNotice, requisitionDue } from '../data/services'
 
 type Cap = 'reports.view' | 'users.manage'
@@ -113,6 +114,7 @@ export function Layout() {
           </div>
           <button onClick={logout} className="rounded-lg p-2 text-white/70 hover:bg-white/10 hover:text-white" title="Se déconnecter" aria-label="Se déconnecter"><LogOut className="size-4" /></button>
         </div>
+        <TextSizeControl dark className="mt-2 px-1" />
       </div>
     </div>
   )
@@ -248,6 +250,7 @@ function AccountRow({ me, onClose }: { me: NonNullable<ReturnType<typeof useMe>>
           <p className="text-xs text-slate-500">{me.role === 'manager' ? 'Responsable' : activeGrants(me).length ? 'Opérateur · droits étendus' : 'Opérateur'}</p>
         </div>
       </div>
+      <TextSizeControl className="mt-3" />
       <button onClick={() => { onClose(); logout() }} className="mt-3 w-full flex items-center justify-center gap-2 h-11 rounded-xl text-sm font-medium text-danger bg-white ring-1 ring-red-200 active:bg-red-50">
         <LogOut className="size-4" /> Se déconnecter
       </button>
