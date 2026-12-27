@@ -139,6 +139,9 @@ function UserModal({ user, onClose }: { user?: User; onClose: () => void }) {
 }
 
 async function checkUpdate() {
+  // application Android : nouvelle version téléchargée depuis le site, sans réinstaller l'APK
+  const lu = await import('../app/liveUpdate')
+  if (await lu.isNativeApp()) { await lu.checkLiveUpdate(true); return }
   if (!navigator.onLine) return toast('Pas de connexion Internet.', 'danger')
   try {
     const html = await (await fetch('./index.html', { cache: 'no-store' })).text()
