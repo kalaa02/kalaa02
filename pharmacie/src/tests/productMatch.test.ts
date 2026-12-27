@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest'
+import * as S from '../data/services'
+import { createEmptyState } from '../data/seed'
+import { analyzeName, compareNames, priceWithMargin, searchProducts } from '../domain/productMatch'
+import { applyImport, autoMap, buildPreview, type Cell } from '../data/tableImport'
+import { sellableQty } from '../domain/rules'
+
+const setup = () => {
+  const s = createEmptyState({ pharmacyName: 'Test', managerName: 'Resp', email: 'r@t.cd' })
+  const ctx: S.Ctx = { actor: s.users[0], now: new Date().toISOString(), online: true }
+  return { s, ctx, loc: s.settings.defaultSaleLocationId }
+}
+const cmp = (a: string, b: string) => compareNames(analyzeName(a), analyzeName(b))
+
+describe('reconnaissance des noms de produits', () => {
+  it('même produit écrit autrement par deux grossistes', () => {
+    expect(cmp('ANAFLAM 60ML SIROP', 'ANAFLAM SIROP 60M.L')).toBe('sure')
+    expect(cmp('GENTAMYCIN 80MG 10AMPS INJ', 'GENTAMYCINE 80 MG INJECTABLE B/10 AMP')).toBe('sure')
+    expect(cmp('C-XON 1GR INJECTION', 'C-XONE 1000 MG INJ')).toBe('sure')
+    expect(cmp('PENI V 250MG 10*10 CES', 'PENI-V 250MG 10x10 CES')).toBe('sure')
+    expect(cmp('MALADOX (B/3 CES)', 'MALADOX 3 CES')).toBe('sure')
+    expect(cmp('AMOXY 500MG 10 X 10 CAPS', 'AMOXICILLINE 500MG 10*10 CAPS')).toBe('maybe')
+  })
+  it('produits différents jamais regroupés', () => {
+    expect(cmp('ABBOCATH G22 1 PCE', 'ABBOCATH G24 1 PCE')).toBeNull()
+    expect(cmp('VITAMINE B12 10AMP INJ', 'VITAMINE K1 10AMP INJ')).toBeNull()
+    expect(cmp('AMOXICILLINE 1GR INJ', 'AMPICILLINE 1GR INJ')).toBeNull()
+    expect(cmp('QUININE 250MG B/10 CES', 'QUININE 500MG B/10 CES')).toBeNull()
+    expect(cmp('PROMETHAZIN 10X10 CES', 'PROMETHAZINE INJECTABLE B/10 AMP')).toBeNull()
+  })
+  it('lit dosage, forme, conditionnement et principe actif', () => {
+    expect(analyzeName('ERYTHROMICIN 250MG 10*10 CES')).toMatchObject({ specs: ['250MG'], form: 'cp', perBox: 100, perBlister: 10, dosage: '250 mg' })
+    expect(analyzeName('C-XONE (CEFTRIAXON) 1GR INJ')).toMatchObject({ specs: ['1000MG'], form: 'inj', ingredient: 'Ceftriaxon' })
+    expect(analyzeName('TRIOSIF (VIT B1+VIT B6+VIT B12) B*30 CES')).toMatchObject({ perBox: 30, form: 'cp' })
+  })
+  it('prix de vente avec marge arrondi', () => {
+    expect(priceWithMargin(4823, 30)).toBe(6300)
+    expect(priceWithMargin(48.23, 30)).toBe(70)
+  })
+})
+
+describe('recherche intelligente', () => {
+  it('abréviations, fautes, dosage écrit autrement, alias et principe actif', () => {
+    const { s, ctx } = setup()
+    const units = [{ unitType: 'box' as const, factorToBaseUnit: 1, isDefaultSaleUnit: true }]
+    const mk = (name: string, extra: Partial<S.ProductInput> = {}) => S.saveProduct(s, ctx, { name, dosage: '', form: '', categoryId: s.categories[0].id, salePriceBase: 100, threshold: 0, controlled: false, barcodes: [], aliases: [], units, ...extra })
+    const ery = mk('ERYTHROMYCINE 250MG B/10 CES')
+    const cx = mk('C-XONE 1G INJ', { activeIngredient: 'Ceftriaxone', aliases: ['CEFTRIAXON 1GR INJ'] })
+    const amox = mk('Amoxicilline', { dosage: '500 mg', form: 'Gélule' })
+    const ids = (q: string) => searchProducts(s.products, q).map((p) => p.id)
+    expect(ids('erythromicin')).toEqual([ery.id])
+    expect(ids('erytromycine 250')).toEqual([ery.id])
+    expect(ids('ceftriaxone')).toEqual([cx.id])
+    expect(ids('cxone 1000mg')).toEqual([cx.id])
+    expect(ids('amox 500 mg')).toEqual([amox.id])
+    expect(ids('amoxiciline')).toEqual([amox.id])
+    expect(ids('amox 250')).toEqual([])
+  })
+})
+
+describe('import des factures fournisseurs (fichier global)', () => {
+  const rows: Cell[][] = [
+    ['Code', 'Fournisseur', 'Date', 'N° Facture', 'Produit / Désignation', 'Qté', 'Prix Unitaire (CDF)', 'Total Ligne (CDF)'],
+    ['L1', 'MEDICO PLUS 3', '10/10/2026', 'INV-1', 'GENTAMYCIN 80MG 10AMPS INJ', 2, 5000, 10000],
+    ['L2', 'MEDICO PLUS 3', '10/10/2026', 'INV-1', 'ERYTHROMICIN 250MG 10*10 CES', 1, 10000, 10000],
+    ['L3', 'Ste Sifa S.A.R.L', '20/11/2026', '2611', 'GENTAMYCINE 80 MG INJECTABLE B/10 AMP', 1, 5200, 5200],
+    ['L4', 'Ste Sifa S.A.R.L', '20/11/2026', '2611', 'AMOXY 500MG 10 X 10 CAPS', 3, 4800, 14400],
+  ]
+  it('historique sans stock, payé, doublons regroupés, conditionnement et prix de vente', () => {
+    const { s, ctx, loc } = setup()
+    const map = autoMap(rows[0], 'invoices')
+    expect(map).toMatchObject({ supplier: 1, date: 2, number: 3, name: 4, qty: 5, unitPrice: 6, amount: 7 })
+    const pv = buildPreview(s, 'invoices', rows, 0, map, { locationId: loc, overrides: {}, excluded: new Set() })
+    expect(pv.every((r) => r.status !== 'error')).toBe(true)
+    expect(pv[2].messages.join()).toMatch(/Même produit que la ligne 2/)
+    const res = applyImport(s, ctx, 'invoices', pv, { locationId: loc, mode: 'history', paid: true, marginPct: 30 })
+    expect(res.created).toBe(2)
+    // 3 produits : les deux Gentamycine regroupées (l'autre nom devient un alias)
+    const live = s.products.filter((p) => !p.deletedAt)
+    expect(live).toHaveLength(3)
+    const genta = live.find((p) => p.name.startsWith('GENTAMYCIN '))!
+    expect(genta.aliases).toEqual(['GENTAMYCINE 80 MG INJECTABLE B/10 AMP'])
+    expect(genta.units.find((u) => u.unitType === 'box')!.factorToBaseUnit).toBe(10)
+    expect(genta.unitName).toBe('ampoule')
+    expect(genta.purchasePriceBase).toBe(520) // dernière facture : 5200 / 10 ampoules
+    expect(genta.salePriceBase).toBe(650) // 500 × 1,3 = 650 par ampoule (prix fixé à la première facture)
+    const ery = live.find((p) => p.name.startsWith('ERYTHROMICIN'))!
+    expect(ery.units).toEqual([{ unitType: 'box', factorToBaseUnit: 100, isDefaultSaleUnit: false }, { unitType: 'blister', factorToBaseUnit: 10, isDefaultSaleUnit: true }, { unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: false }])
+    expect(ery.salePriceBase * 10).toBe(1300) // plaquette : 1000 × 1,3
+    expect(ery.form).toBe('Comprimé')
+    // historique : validées, aucun stock, payées sans dépense, plus de dette
+    expect(s.invoices.every((i) => i.status === 'validated' && i.historical)).toBe(true)
+    expect(s.lots).toHaveLength(0)
+    expect(sellableQty(genta.id, s.balances, s.lots)).toBe(0)
+    expect(s.invoices.map((i) => S.invoiceBalance(i))).toEqual([0, 0])
+    expect(s.expenses).toHaveLength(0)
+    expect(s.invoices.find((i) => i.invoiceNumber === 'INV-1')!.lines[0]).toMatchObject({ quantityBase: 20, purchasePriceBase: 500 })
+    // réimport du même fichier : rien en double
+    const again = applyImport(s, ctx, 'invoices', buildPreview(s, 'invoices', rows, 0, map, { locationId: loc, overrides: {}, excluded: new Set() }), { locationId: loc, mode: 'history', paid: true })
+    expect(again.skipped).toBe(2)
+    expect(s.products.filter((p) => !p.deletedAt)).toHaveLength(3)
+    // la facture suivante d'un nom approchant est proposée comme doublon probable
+    const pv2 = buildPreview(s, 'invoices', [rows[0], ['L9', 'PRINCE', '01/12/2026', 'P-1', 'AMOXICILLINE 500MG 10*10 CAPS', 1, 5000, 5000]], 0, map, { locationId: loc, overrides: {}, excluded: new Set() })
+    expect(pv2[0].isNew).toBe(true)
+    expect(pv2[0].suggestId).toBe(live.find((p) => p.name.startsWith('AMOXY'))!.id)
+  })
+})
+
+describe('doublons probables du catalogue', () => {
+  it('regroupe les produits écrits autrement, pas les produits différents', async () => {
+    const { duplicateGroups } = await import('../domain/productMatch')
+    const { s, ctx } = setup()
+    const units = [{ unitType: 'box' as const, factorToBaseUnit: 1, isDefaultSaleUnit: true }]
+    const mk = (name: string) => S.saveProduct(s, ctx, { name, dosage: '', form: '', categoryId: s.categories[0].id, salePriceBase: 100, threshold: 0, controlled: false, barcodes: [], aliases: [], units })
+    const a = mk('ERYTHROMICIN 500MG 10-10 CES'), b = mk('ERYTHROMYCINE 500MG B/10 CES'), c = mk('ERYTHROMYCINE 250MG B/10 CES'), d = mk('KETAMIN INJ'), e = mk('KETAMINE AMP INJ')
+    const g = duplicateGroups([a, b, c, d, e])
+    expect(g.get(a.id)).toBe(g.get(b.id))
+    expect(g.get(d.id)).toBe(g.get(e.id))
+    expect(g.get(a.id)).not.toBe(g.get(d.id))
+    expect(g.has(c.id)).toBe(false)
+  })
+})

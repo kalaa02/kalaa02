@@ -6,6 +6,7 @@ import { CameraScanner } from '../components/CameraScanner'
 import { act, getState, toast, useOnline, useStore } from '../data/store'
 import { addBarcode, createSale, previewSale, type CartLine } from '../data/services'
 import { matchProduct, parseSaleQuery } from '../domain/journalText'
+import { searchProducts } from '../domain/productMatch'
 import { ProductForm } from './ProductForm'
 import { productLabel, useCan, useMe } from '../data/selectors'
 import { UNIT_LABEL, unitTitle, unitWord, normalize, sellableQty, unitPrice, describeQty, discountUnitPrice, linePrice } from '../domain/rules'
@@ -44,11 +45,7 @@ export function Pos() {
     const n = normalize(parsed.text)
     const list = s.products.filter((p) => p.active)
     if (!n) return { fuzzy: false, results: list.slice().sort((a, b) => (popularity.get(b.id) ?? 0) - (popularity.get(a.id) ?? 0) || a.name.localeCompare(b.name)) }
-    const words = n.split(/\s+/)
-    const exact = list.filter((p) => {
-      const hay = normalize(`${p.name} ${p.dosage} ${p.form} ${p.aliases.join(' ')} ${p.barcodes.join(' ')}`)
-      return words.every((w) => hay.includes(w))
-    })
+    const exact = searchProducts(list, parsed.text)
     if (exact.length || n.length < 3 || /^\d+$/.test(n)) return { fuzzy: false, results: exact }
     // Faute de frappe : propositions les plus proches
     const near = list.map((p) => ({ p, sc: matchProduct([p], parsed.text).score })).filter((x) => x.sc >= 0.4).sort((a, b) => b.sc - a.sc).slice(0, 8).map((x) => x.p)
@@ -326,8 +323,8 @@ function UnknownCodeModal({ code, canEdit, onClose, onCreate, onLinked }: { code
   const products = useStore((x) => x.products)
   const [q, setQ] = useState('')
   const list = useMemo(() => {
-    const words = normalize(q).split(/\s+/).filter(Boolean)
-    return products.filter((p) => p.active && words.every((w) => normalize(`${p.name} ${p.dosage} ${p.aliases.join(' ')}`).includes(w))).slice(0, 30)
+    const act = products.filter((p) => p.active && !p.deletedAt)
+    return (q.trim() ? searchProducts(act, q) : act).slice(0, 30)
   }, [q, products])
   return (
     <Modal open onClose={onClose} title="Code-barres inconnu" subtitle={<span className="font-mono">{code}</span>}>

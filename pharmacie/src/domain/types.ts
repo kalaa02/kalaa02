@@ -231,6 +231,8 @@ export interface Invoice {
   paidMethod?: string
   notes?: string[]
   importedFrom?: string
+  /** facture ancienne enregistrée pour l'historique (prix, fournisseur, paiements) : n'a pas fait entrer de stock */
+  historical?: boolean
 }
 
 export interface Expense {

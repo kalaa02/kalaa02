@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Boxes, CornerDownLeft, FileText, Package, Receipt, Search, Truck, type LucideIcon } from 'lucide-react'
 import { useStore } from '../data/store'
 import { normalize } from '../domain/rules'
+import { searchProducts } from '../domain/productMatch'
 import { findByCode } from '../domain/gs1'
 import { productLabel, useStockMap } from '../data/selectors'
 import { dateFr, money } from '../domain/format'
@@ -28,10 +29,7 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
     const out: Hit[] = []
     const byCode = q.trim().length >= 6 ? findByCode(s.products, q) : undefined
     if (byCode) out.push(productHit(byCode.id))
-    for (const p of s.products) {
-      if (p.deletedAt) continue
-      if (p.id !== byCode?.id && match(`${p.name} ${p.dosage} ${p.form} ${p.aliases.join(' ')} ${p.barcodes.join(' ')}`)) out.push(productHit(p.id))
-    }
+    for (const p of searchProducts(s.products.filter((x) => !x.deletedAt && x.id !== byCode?.id), q)) out.push(productHit(p.id))
     for (const l of s.lots) {
       if (l.batchNumber && match(l.batchNumber)) {
         const p = s.products.find((x) => x.id === l.productId)

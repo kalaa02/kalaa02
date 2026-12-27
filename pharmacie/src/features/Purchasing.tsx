@@ -74,7 +74,7 @@ export function Purchasing() {
                   <td className="px-4 py-3 text-slate-500">{i.lines.length}</td>
                   <td className="px-4 py-3 font-semibold tabular text-navy whitespace-nowrap">{money(i.total)}</td>
                   <td className="px-4 py-3 w-40">{i.status === 'validated' && <><Progress value={(invoicePaid(i) / Math.max(1, i.total)) * 100} tone={PAY[ps][1] === 'danger' ? 'danger' : PAY[ps][1] === 'warning' ? 'warning' : 'success'} /><p className="text-[11px] text-slate-400 mt-1 tabular">{money(invoicePaid(i))}</p></>}</td>
-                  <td className="px-4 py-3">{i.status === 'draft' ? <span className="flex gap-1.5"><Badge tone="violet">Brouillon</Badge>{i.lines.some((l) => l.flag) && <Badge tone="warning">{i.lines.filter((l) => l.flag).length} à vérifier</Badge>}</span> : <Badge tone={PAY[ps][1]} dot>{PAY[ps][0]}</Badge>}</td>
+                  <td className="px-4 py-3">{i.status === 'draft' ? <span className="flex gap-1.5"><Badge tone="violet">Brouillon</Badge>{i.lines.some((l) => l.flag) && <Badge tone="warning">{i.lines.filter((l) => l.flag).length} à vérifier</Badge>}</span> : <span className="flex gap-1.5"><Badge tone={PAY[ps][1]} dot>{PAY[ps][0]}</Badge>{i.historical && <Badge>Historique</Badge>}</span>}</td>
                 </tr>
               )
             })}
@@ -534,14 +534,14 @@ function InvoiceView({ inv }: { inv: Invoice }) {
   return (
     <div>
       <Link to="/achats" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-primary mb-4"><ArrowLeft className="size-4" /> Achats</Link>
-      <PageHeader title={`Facture ${inv.invoiceNumber}`} subtitle={`${sup?.name} · ${dateFr(inv.invoiceDate)} · validée par ${s.users.find((u) => u.id === inv.validatedBy)?.displayName}`} icon={FileText}
+      <PageHeader title={`Facture ${inv.invoiceNumber}`} subtitle={`${sup?.name} · ${dateFr(inv.invoiceDate)} · ${inv.historical ? "historique (sans entrée en stock), enregistrée par" : 'validée par'} ${s.users.find((u) => u.id === inv.validatedBy)?.displayName}`} icon={FileText}
         actions={<>
-          {can('invoice.edit') && <Link to={`/achats/${inv.id}?modifier=1`}><Button variant="secondary" icon={Pencil}>Modifier la facture</Button></Link>}
+          {can('invoice.edit') && !inv.historical && <Link to={`/achats/${inv.id}?modifier=1`}><Button variant="secondary" icon={Pencil}>Modifier la facture</Button></Link>}
           {bal > 0 && can('invoice.validate') && <Button icon={Banknote} onClick={() => setPay({ open: true, amount: String(bal), method: 'Espèces' })}>Enregistrer un paiement</Button>}
         </>} />
       <div className="grid xl:grid-cols-[1fr_340px] gap-6">
         <Card>
-          <CardHeader title="Lignes & lots créés" subtitle={`${lots.length} lots · réception ${s.locations.find((l) => l.id === inv.locationId)?.name}`} />
+          <CardHeader title={inv.historical ? 'Lignes (historique : aucun lot, aucun stock)' : 'Lignes & lots créés'} subtitle={`${lots.length} lots · réception ${s.locations.find((l) => l.id === inv.locationId)?.name}`} />
           <Table head={['Produit', 'Lot', 'Péremption', 'Quantité', 'Coût/u.', 'Montant']}>
             {inv.lines.map((l) => {
               const p = s.products.find((x) => x.id === l.productId)!

@@ -4,7 +4,7 @@ import { CheckCircle2, ClipboardPaste, Download, Info, FileSpreadsheet, Triangle
 import { Badge, Button, Field, Input, Modal, Select, Tabs, Textarea, cx } from '../components/ui'
 import { act, toast, useStore } from '../data/store'
 import { useCan } from '../data/selectors'
-import { FORMAT_RULES, KINDS, TEMPLATES, applyImport, autoMap, buildPreview, cellText, findHeaderRow, guessKind, invoiceChecks, readInvoiceHeader, type Cell, type InvoiceHeader, type ImportResult, type Mapping, type PreviewRow, type TableKind } from '../data/tableImport'
+import { FORMAT_RULES, KINDS, TEMPLATES, applyImport, autoMap, buildPreview, cellText, findHeaderRow, guessKind, invoiceChecks, readInvoiceHeader, type InvoiceImportMode, type Cell, type InvoiceHeader, type ImportResult, type Mapping, type PreviewRow, type TableKind } from '../data/tableImport'
 import { downloadTemplate, parseDelimited, readTableFile, type Sheet } from '../utils/sheet'
 import { money } from '../domain/format'
 import { UNIT_LABEL } from '../domain/rules'
@@ -29,7 +29,10 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
   const [overrides, setOverrides] = useState<Record<number, string | null>>({})
   const [excluded, setExcluded] = useState<Set<number>>(new Set())
   const [locationId, setLocationId] = useState(s.settings.defaultSaleLocationId)
-  const [autoValidate, setAutoValidate] = useState(false)
+  const [mode, setMode] = useState<InvoiceImportMode>('draft')
+  const [paid, setPaid] = useState(true)
+  const [useMargin, setUseMargin] = useState(true)
+  const [margin, setMargin] = useState('30')
   const [result, setResult] = useState<ImportResult | null>(null)
   const [filter, setFilter] = useState<'all' | 'problems'>('all')
   const [allSheets, setAllSheets] = useState(false)
@@ -52,6 +55,9 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
       if (/factur|invoice|\bbl\b/i.test(name) && allowed.includes('invoices') && guessKind(list[i].rows[findHeaderRow(list[i].rows, 'invoices')] ?? [], 'invoices') === 'invoices') { idx = i; kk = 'invoices'; break }
       if (i === 0 && g && allowed.includes(g)) kk = g
     }
+    // Plusieurs feuilles du même type : la plus détaillée (ex. « Toutes les lignes » plutôt qu'un résumé par produit)
+    let bestFit = -1
+    list.forEach((sh, i) => { const h = findHeaderRow(sh.rows, kk); if (guessKind(sh.rows[h] ?? [], kk) !== kk) return; const f = sheetFit(sh.rows[h] ?? [], kk); if (f > bestFit) { bestFit = f; idx = i } })
     setSheets(list); setFileName(name); setSheetIdx(idx); setKind(kk)
     remap(list[idx].rows, kk)
   }
@@ -73,7 +79,12 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
   const missing = def.fields.filter((f) => f.required && map[f.key] === undefined)
 
   // Feuilles qui ressemblent au même type de tableau (pour « Toutes les feuilles »)
-  const sameSheets = useMemo(() => (sheets ?? []).map((sh, i) => ({ sh, i, h: findHeaderRow(sh.rows, kind) })).filter(({ sh, h }) => guessKind(sh.rows[h] ?? [], kind) === kind), [sheets, kind])
+  // feuilles de même structure (mêmes colonnes reconnues) : un résumé n'est jamais ajouté aux lignes détaillées
+  const sameSheets = useMemo(() => {
+    const keys = (r: Cell[]) => Object.keys(autoMap(r, kind)).sort().join()
+    const cur = sheets?.[sheetIdx] ? keys(sheets[sheetIdx].rows[findHeaderRow(sheets[sheetIdx].rows, kind)] ?? []) : ''
+    return (sheets ?? []).map((sh, i) => ({ sh, i, h: findHeaderRow(sh.rows, kind) })).filter(({ sh, h }) => guessKind(sh.rows[h] ?? [], kind) === kind && keys(sh.rows[h] ?? []) === cur)
+  }, [sheets, kind, sheetIdx])
   const multi = allSheets && sameSheets.length > 1
   // En-tête de facture lu dans le fichier (au-dessus et en dessous du tableau), modifiable
   useEffect(() => { setHead(kind === 'invoices' && sheets ? readInvoiceHeader(s, rows, headerRow, fileName) : null) }, [kind, rows, headerRow, fileName]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -97,10 +108,11 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
   const shown = (filter === 'problems' ? preview.filter((r) => r.status !== 'ok') : preview).slice(0, 300)
 
   const doImport = () => {
-    const r = act((d, c) => applyImport(d, c, kind, preview, { locationId, autoValidate }), { success: kind === 'invoices' && !autoValidate ? 'Facture enregistrée en brouillon : vérifiez-la, corrigez si besoin, puis validez.' : 'Import terminé.' })
+    const marginPct = useMargin && Number(margin.replace(',', '.')) > 0 ? Number(margin.replace(',', '.')) : undefined
+    const r = act((d, c) => applyImport(d, c, kind, preview, { locationId, mode, paid, marginPct }), { success: kind === 'invoices' && mode === 'draft' ? 'Facture enregistrée en brouillon : vérifiez-la, corrigez si besoin, puis validez.' : 'Import terminé.' })
     if (!r) return
     // Une seule facture en brouillon : on l'ouvre directement pour la vérifier avant validation
-    if (kind === 'invoices' && !autoValidate && r.invoiceIds?.length === 1) { onClose(); nav(`/achats/${r.invoiceIds[0]}`); return }
+    if (kind === 'invoices' && mode === 'draft' && r.invoiceIds?.length === 1) { onClose(); nav(`/achats/${r.invoiceIds[0]}`); return }
     setResult(r)
   }
 
@@ -108,14 +120,15 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
   const activeProducts = useMemo(() => s.products.filter((p) => p.active).sort((a, b) => a.name.localeCompare(b.name)), [s.products])
 
   // ---------- Résultat ----------
+  const drafts = (result?.invoiceIds ?? []).filter((id) => s.invoices.find((x) => x.id === id)?.status === 'draft')
   if (result) return (
     <Modal open onClose={onClose} title="Import terminé" footer={<Button onClick={onClose}>Fermer</Button>}>
       <div className="flex flex-col items-center text-center gap-3 py-2">
         <span className="grid size-14 place-items-center rounded-full bg-emerald-50 text-success"><CheckCircle2 className="size-7" /></span>
         <p className="font-medium text-navy">{result.lines} ligne(s) importée(s)</p>
         <ul className="text-sm text-slate-600 space-y-1">{result.detail.map((d, i) => <li key={i}>{d}</li>)}</ul>
-        {kind === 'invoices' && <p className="text-xs text-slate-500">Les brouillons sont dans Achats : vérifiez chaque facture, complétez les dates de péremption et les prix de vente, puis validez pour entrer le stock.</p>}
-        {kind === 'invoices' && !!result.invoiceIds?.length && <div className="flex flex-wrap justify-center gap-2">{result.invoiceIds.map((id) => { const inv = s.invoices.find((x) => x.id === id); return <Button key={id} size="sm" variant="secondary" onClick={() => { onClose(); nav(`/achats/${id}`) }}>Vérifier la facture {inv?.invoiceNumber}</Button> })}</div>}
+        {kind === 'invoices' && drafts.length > 0 && <p className="text-xs text-slate-500">Les brouillons sont dans Achats : vérifiez chaque facture, complétez les dates de péremption et les prix de vente, puis validez pour entrer le stock.</p>}
+        {kind === 'invoices' && drafts.length > 0 && drafts.length <= 8 && <div className="flex flex-wrap justify-center gap-2">{drafts.map((id) => { const inv = s.invoices.find((x) => x.id === id); return <Button key={id} size="sm" variant="secondary" onClick={() => { onClose(); nav(`/achats/${id}`) }}>Vérifier la facture {inv?.invoiceNumber}</Button> })}</div>}
         {kind === 'products' && <p className="text-xs text-slate-500">Les produits sans prix affichent « Prix à définir » et ne peuvent pas être vendus.</p>}
       </div>
     </Modal>
@@ -184,7 +197,7 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
           {missing.length > 0 && <p className="mt-2 text-sm text-danger">Choisissez la colonne : {missing.map((f) => f.label).join(', ')}.</p>}
         </div>
 
-        {kind === 'invoices' && head && (needHead || head.total || head.discountPct || head.vat) && (
+        {kind === 'invoices' && head && map.number === undefined && (needHead || head.total || head.discountPct || head.vat) && (
           <div className="rounded-xl bg-violet-50/50 p-3 ring-1 ring-violet-200">
             <p className="text-sm font-medium text-navy">En-tête de la facture <span className="font-normal text-slate-500">— lu dans le fichier, à vérifier (utilisé quand l'information n'est pas dans une colonne)</span></p>
             <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
@@ -199,9 +212,32 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
           </div>
         )}
         {kind === 'invoices' && (
-          <label className="flex items-start gap-2 rounded-xl ring-1 ring-slate-200 p-3 text-sm">
-            <input type="checkbox" checked={autoValidate} onChange={(e) => setAutoValidate(e.target.checked)} className="mt-0.5 accent-primary" />
-            <span><b>Valider directement les factures complètes</b> (déconseillé). Par défaut, la facture est enregistrée <b>en brouillon</b> et s'ouvre pour être vérifiée et corrigée ; les dates de péremption peuvent être ajoutées ensuite. Le stock n'entre qu'à la validation.</span>
+          <div className="rounded-xl ring-1 ring-slate-200 p-3 text-sm space-y-2">
+            <p className="font-medium text-navy">Comment enregistrer ces factures ?</p>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {([
+                ['draft', 'Brouillon à vérifier', "Rien n'entre en stock. Vous ouvrez chaque facture, corrigez, puis validez."],
+                ['history', 'Historique, sans stock', 'Factures anciennes : prix d\'achat, fournisseurs et totaux enregistrés ; le stock ne bouge pas (il sera compté par inventaire).'],
+                ['stock', 'Valider et entrer en stock', 'Factures complètes (avec péremption) validées tout de suite ; les autres restent en brouillon.'],
+              ] as const).map(([k, t, d]) => (
+                <label key={k} className={cx('flex cursor-pointer items-start gap-2 rounded-lg p-2 ring-1', mode === k ? 'bg-primary/5 ring-primary' : 'ring-slate-200')}>
+                  <input type="radio" name="ti-mode" checked={mode === k} onChange={() => setMode(k)} className="mt-0.5 accent-primary" />
+                  <span><b className="block">{t}</b><span className="text-xs text-slate-500">{d}</span></span>
+                </label>
+              ))}
+            </div>
+            {mode === 'history' && (
+              <label className="flex items-center gap-2"><input type="checkbox" checked={paid} onChange={(e) => setPaid(e.target.checked)} className="accent-primary" />
+                <span>Déjà payées <span className="text-xs text-slate-500">(paiement au jour de la facture, sans dépense ; décoché = dettes fournisseurs)</span></span></label>
+            )}
+          </div>
+        )}
+        {(kind === 'invoices' || (kind === 'products' && map.cost !== undefined)) && (
+          <label className="flex flex-wrap items-center gap-2 rounded-xl ring-1 ring-slate-200 p-3 text-sm">
+            <input type="checkbox" checked={useMargin} onChange={(e) => setUseMargin(e.target.checked)} className="accent-primary" />
+            <span>Prix de vente des <b>nouveaux produits</b> sans prix = prix d'achat +</span>
+            <Input value={margin} onChange={(e) => setMargin(e.target.value)} inputMode="decimal" disabled={!useMargin} className="h-8 !w-16 text-sm text-right" aria-label="Marge" /> %
+            <span className="text-xs text-slate-500">(arrondi à 50 FC, ou 10 FC sous 500 FC ; modifiable ensuite)</span>
           </label>
         )}
 
@@ -256,7 +292,9 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
                         onChange={() => setExcluded((x) => { const n = new Set(x); if (n.has(r.line)) n.delete(r.line); else n.add(r.line); return n })} /></td>
                       <td className="px-2 py-1.5 text-slate-400 tabular whitespace-nowrap">{r.sheet ? <span className="text-slate-500">{r.sheet} · </span> : null}{r.line % 100000}</td>
                       {kind === 'products' && <>
-                        <td className="px-2 py-1.5 font-medium text-navy">{cellText(r.v.name)} <span className="text-slate-400 font-normal">{cellText(r.v.dosage)}</span>{r.isNew ? <Badge tone="primary" className="ml-1">nouveau</Badge> : <Badge className="ml-1">mise à jour</Badge>}</td>
+                        <td className="px-2 py-1.5 font-medium text-navy">{cellText(r.v.name)} <span className="text-slate-400 font-normal">{cellText(r.v.dosage)}</span>{r.isNew ? <Badge tone="primary" className="ml-1">nouveau</Badge> : <Badge className="ml-1">mise à jour</Badge>}
+                          {r.isNew && r.suggestId && <SameButton onClick={() => setOverrides({ ...overrides, [r.line]: r.suggestId! })} />}
+                          {!r.isNew && overrides[r.line] && <button type="button" className="ml-1 text-xs text-slate-500 underline" onClick={() => setOverrides({ ...overrides, [r.line]: null })}>produit différent</button>}</td>
                         <td className="px-2 py-1.5 text-right tabular">{r.unitPrice ? money(r.unitPrice) : '—'}{cellText(r.v.saleUnit) && <span className="text-slate-400"> /{cellText(r.v.saleUnit)}</span>}</td>
                         <td className="px-2 py-1.5 text-right tabular">{r.qty ? `${r.qty} ${cellText(r.v.stockUnit)}` : '—'}</td>
                       </>}
@@ -274,6 +312,7 @@ export function TableImport({ kind: initialKind, onClose }: { kind: TableKind; o
                             {kind === 'invoices' ? <option value="__new">➕ Nouveau produit</option> : <option value="">— choisir —</option>}
                             {activeProducts.map((p) => <option key={p.id} value={p.id}>{p.name} {p.dosage}</option>)}
                           </Select>
+                          {r.isNew && r.suggestId && <SameButton onClick={() => setOverrides({ ...overrides, [r.line]: r.suggestId! })} />}
                         </td>
                         <td className="px-2 py-1.5 text-right tabular">{r.qty}{r.unit ? ` ${UNIT_LABEL[r.unit].toLowerCase()}` : ''}</td>
                         <td className="px-2 py-1.5 text-right tabular font-medium">{kind === 'sales' ? (r.amount ? money(r.amount) : '—') : r.unitPrice !== undefined ? money(r.unitPrice) : '—'}</td>
@@ -313,4 +352,15 @@ function Rules({ kind }: { kind: TableKind }) {
       <p className="mt-2 text-slate-500">* obligatoire. Les titres peuvent être un peu différents (ex. « Qté », « PU ») : vous pourrez associer les colonnes à l'étape suivante. Fichiers acceptés : .xlsx, .xls, .ods, .csv.</p>
     </div>
   )
+}
+
+/** Doublon probable : un clic pour dire « c'est le même produit ». */
+function SameButton({ onClick }: { onClick: () => void }) {
+  return <button type="button" onClick={onClick} className="mt-1 inline-flex items-center rounded-md bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-200">C'est le même produit</button>
+}
+
+/** Ressemblance d'une feuille au type de tableau : colonnes reconnues, moins les colonnes de résumé (min, max, nombre d'achats…). */
+function sheetFit(headers: Cell[], kind: TableKind): number {
+  const summary = headers.filter((h) => /\b(min|max|moyenne|nb|nombre d|part)\b/i.test(String(h ?? ''))).length
+  return Object.keys(autoMap(headers, kind)).length - 2 * summary
 }

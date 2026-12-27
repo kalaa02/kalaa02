@@ -640,6 +640,44 @@ export function saveInvoiceDraft(s: AppState, ctx: Ctx, d: InvoiceDraft, id?: st
 }
 
 /** F-013 / F-014 : validation atomique (lots + mouvements d'entrée + historique prix). */
+export const HISTORICAL_PAYMENT_METHOD = 'Déjà payée (historique)'
+
+/**
+ * Facture ancienne enregistrée pour l'historique : fournisseur, prix d'achat de chaque produit, totaux et paiements,
+ * SANS entrée en stock (la marchandise a déjà été vendue ou sera comptée par inventaire) ; date de péremption inutile.
+ * « Déjà payée » : paiement daté du jour de la facture, sans dépense (l'argent est sorti avant l'application).
+ */
+export function recordHistoricalInvoice(s: AppState, ctx: Ctx, id: string, opts: { paid: boolean }): Invoice {
+  authorize(s, ctx, 'invoice.validate')
+  const inv = s.invoices.find((x) => x.id === id)
+  if (!inv) throw new DomainError('NOT_FOUND', 'Facture introuvable.')
+  if (inv.status !== 'draft') throw new DomainError('VALIDATION_ERROR', 'Facture déjà validée.')
+  if (!inv.invoiceNumber.trim() || !inv.supplierId) throw new DomainError('VALIDATION_ERROR', 'Numéro et fournisseur obligatoires.')
+  if (inv.lines.length === 0) throw new DomainError('VALIDATION_ERROR', 'La facture ne contient aucune ligne.')
+  for (const l of inv.lines) {
+    if (!l.productId) throw new DomainError('VALIDATION_ERROR', `Ligne « ${l.rawName ?? '?'} » : produit non associé.`)
+    if (!(l.quantityBase > 0) || !(l.purchasePriceBase >= 0)) throw new DomainError('VALIDATION_ERROR', 'Quantités et coûts doivent être positifs.')
+  }
+  const gross = invoiceGross(inv.lines)
+  inv.total = invoiceNet(inv.lines, inv.discount)
+  const ratio = gross > 0 ? inv.total / gross : 1
+  for (const l of inv.lines) {
+    const cost = Math.round(l.purchasePriceBase * ratio * 100) / 100
+    const p = s.products.find((x) => x.id === l.productId)
+    // prix d'achat de référence = celui de la facture la plus récente
+    const lastDate = s.invoices.filter((x) => x.id !== inv.id && x.status === 'validated' && x.lines.some((y) => y.productId === l.productId)).reduce((a, x) => (x.invoiceDate > a ? x.invoiceDate : a), '')
+    if (p && cost > 0 && inv.invoiceDate >= lastDate) p.purchasePriceBase = cost
+    s.priceHistory.unshift({ id: uid('ph_'), productId: l.productId, priceType: 'purchase', oldValue: null, newValue: cost, sourceId: inv.id, changedBy: ctx.actor.id, changedAt: ctx.now })
+  }
+  if (opts.paid && inv.total > 0) inv.payments.push({ id: uid('pay_'), amount: Math.round(inv.total * 100) / 100, paidAt: `${inv.invoiceDate}T12:00:00.000Z`, method: HISTORICAL_PAYMENT_METHOD, createdBy: ctx.actor.id })
+  inv.status = 'validated'
+  inv.historical = true
+  inv.validatedBy = ctx.actor.id
+  inv.validatedAt = ctx.now
+  audit(s, ctx, 'invoice.history', 'invoice', inv.id, { total: inv.total, lines: inv.lines.length, paid: opts.paid })
+  return inv
+}
+
 export function validateInvoice(s: AppState, ctx: Ctx, id: string): Invoice {
   authorize(s, ctx, 'invoice.validate')
   const inv = s.invoices.find((x) => x.id === id)
@@ -666,6 +704,9 @@ export function validateInvoice(s: AppState, ctx: Ctx, id: string): Invoice {
     const lot = { id: uid('lot_'), productId: l.productId, invoiceId: inv.id, invoiceLineId: l.id, batchNumber: l.batchNumber, expiryDate: l.expiryDate, purchasePriceBase: cost, status: 'active' as const, createdAt: ctx.now }
     s.lots.push(lot)
     move(s, ctx, { productId: l.productId, lotId: lot.id, locationId: inv.locationId, type: 'purchase_in', quantityDeltaBase: l.quantityBase, sourceType: 'invoice', sourceId: inv.id })
+    // le prix d'achat de référence suit la dernière facture reçue
+    const prod = s.products.find((x) => x.id === l.productId)
+    if (prod?.purchasePriceBase && cost > 0) prod.purchasePriceBase = cost
     const last = s.priceHistory.find((h) => h.productId === l.productId && h.priceType === 'purchase')
     if (!last || last.newValue !== cost)
       s.priceHistory.unshift({ id: uid('ph_'), productId: l.productId, priceType: 'purchase', oldValue: last?.newValue ?? null, newValue: cost, sourceId: inv.id, changedBy: ctx.actor.id, changedAt: ctx.now })
@@ -687,6 +728,7 @@ export function editValidatedInvoice(s: AppState, ctx: Ctx, id: string, d: Invoi
   const inv = s.invoices.find((x) => x.id === id)
   if (!inv) throw new DomainError('NOT_FOUND', 'Facture introuvable.')
   if (inv.status !== 'validated') throw new DomainError('VALIDATION_ERROR', 'Cette facture est un brouillon : enregistrez-la normalement.')
+  if (inv.historical) throw new DomainError('VALIDATION_ERROR', "Facture d'historique (sans stock) : elle ne se corrige pas ici.")
   if (!d.invoiceNumber.trim() || !d.supplierId) throw new DomainError('VALIDATION_ERROR', 'Numéro et fournisseur obligatoires.')
   if (d.lines.length === 0) throw new DomainError('VALIDATION_ERROR', 'Une facture validée doit garder au moins une ligne.')
   if ((d.discount ?? 0) < 0) throw new DomainError('VALIDATION_ERROR', 'La remise ne peut pas être négative.')

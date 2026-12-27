@@ -14,12 +14,13 @@ import { OVERSTOCK_FACTOR, stockLevel } from '../domain/urgency'
 import { Badge, Button, Card, UrgencyBadge, UrgencyLegend, cx, Empty, Input, PageHeader, Progress, Select, Table, Tabs } from '../components/ui'
 import { useStore } from '../data/store'
 import { productLabel, useCan, usePurchaseCosts, useStockMap } from '../data/selectors'
+import { duplicateGroups, searchScore } from '../domain/productMatch'
 import { unitTitle, unitWord, describeQty, normalize, unitPrice, discountUnitPrice, todayISO } from '../domain/rules'
 import { money } from '../domain/format'
 import type { Product } from '../domain/types'
 import { downloadCsv } from '../utils/export'
 
-type Filter = 'all' | 'perime' | 'rupture' | 'peremption' | 'seuil' | 'bientot' | 'surstock' | 'controle' | 'inactif'
+type Filter = 'all' | 'perime' | 'rupture' | 'peremption' | 'seuil' | 'bientot' | 'surstock' | 'controle' | 'inactif' | 'doublons'
 
 export function Products() {
   const s = useStore((x) => x)
@@ -67,7 +68,10 @@ export function Products() {
     }
     return m
   }, [s.lots, s.balances, s.settings.expiryAlertDays])
+  // doublons probables : même produit écrit autrement (à vérifier puis fusionner)
+  const dupGroup = useMemo(() => duplicateGroups(live.filter((p) => p.active)), [live])
   const counts = useMemo(() => ({
+    doublons: dupGroup.size,
     all: live.filter((p) => p.active).length,
     perime: live.filter((p) => p.active && (lotState.get(p.id)?.expired ?? 0) > 0).length,
     peremption: live.filter((p) => p.active && (lotState.get(p.id)?.soon ?? 0) > 0).length,
@@ -77,10 +81,11 @@ export function Products() {
     surstock: live.filter((p) => p.active && stockLevel(stock.get(p.id) ?? 0, p.threshold) === 'overstock').length,
     controle: live.filter((p) => p.controlled).length,
     inactif: live.filter((p) => !p.active).length,
-  }), [live, stock, lotState])
+  }), [live, stock, lotState, dupGroup])
 
   const list = useMemo(() => {
-    const words = normalize(q).split(/\s+/).filter(Boolean)
+    const query = q.trim()
+    const score = new Map<string, number>()
     return live.filter((p) => {
       const st = stock.get(p.id) ?? 0
       if (filter === 'inactif' ? p.active : !p.active) return false
@@ -89,14 +94,18 @@ export function Products() {
       if (filter === 'bientot' && stockLevel(st, p.threshold) !== 'near_low') return false
       if (filter === 'surstock' && stockLevel(st, p.threshold) !== 'overstock') return false
       if (filter === 'controle' && !p.controlled) return false
+      if (filter === 'doublons' && !dupGroup.has(p.id)) return false
       if (filter === 'perime' && !lotState.get(p.id)?.expired) return false
       if (filter === 'peremption' && !lotState.get(p.id)?.soon) return false
       if (cat && p.categoryId !== cat) return false
       if (depot && p.supplierId !== depot) return false
-      const hay = normalize(`${p.name} ${p.dosage} ${p.form} ${p.activeIngredient ?? ''} ${p.aliases.join(' ')} ${p.barcodes.join(' ')}`)
-      return words.every((w) => hay.includes(w))
-    }).sort((a, b) => a.name.localeCompare(b.name))
-  }, [live, stock, q, cat, depot, filter, lotState])
+      if (!query) return true
+      // recherche intelligente : abréviations, fautes, dosage écrit autrement, principe actif, autres noms
+      const sc = searchScore(p, query)
+      if (sc > 0) score.set(p.id, sc)
+      return sc > 0
+    }).sort((a, b) => (filter === 'doublons' ? (dupGroup.get(a.id) ?? 0) - (dupGroup.get(b.id) ?? 0) : 0) || (score.get(b.id) ?? 0) - (score.get(a.id) ?? 0) || a.name.localeCompare(b.name))
+  }, [live, stock, q, cat, depot, filter, lotState, dupGroup])
 
   return (
     <div>
@@ -114,7 +123,7 @@ export function Products() {
         </>} />
       <Card>
         <div className="flex flex-col lg:flex-row gap-3 p-4 border-b border-slate-100">
-          <Tabs value={filter} onChange={setFilter} items={[
+          <Tabs value={filter} onChange={(v) => setFilter(v as Filter)} items={[
             { value: 'all', label: 'Tous', count: counts.all },
             { value: 'perime', label: 'Périmés', count: counts.perime },
             { value: 'rupture', label: 'Ruptures', count: counts.rupture },
@@ -124,6 +133,7 @@ export function Products() {
             { value: 'surstock', label: 'Surstock', count: counts.surstock },
             { value: 'controle', label: 'Contrôlés', count: counts.controle },
             { value: 'inactif', label: 'Inactifs', count: counts.inactif },
+            ...(counts.doublons ? [{ value: 'doublons', label: 'Doublons ?', count: counts.doublons }] : []),
           ]} />
           <div className="flex gap-2 lg:ml-auto">
             <div className="relative flex-1 lg:w-72">
