@@ -8,7 +8,7 @@ import { DomainError, EXPENSE_CATEGORIES, dayOf, normalize, similarity, todayISO
 import { uid } from '../domain/format'
 import { matchProduct } from '../domain/journalText'
 import { suggestCategory } from '../domain/productAssist'
-import { addExpense, addOpeningStock, can, createJournalSale, previewSale, saveProduct, saveSupplier, setDiscountPrice, setPurchasePrice, updateLotInfo, validateInvoice, recordHistoricalInvoice, type Ctx, type JournalLine } from './services'
+import { addExpense, addOpeningStock, can, createJournalSale, previewSale, saveProduct, saveSupplier, setDiscountPrice, setPurchasePrice, updateLotInfo, validateInvoice, recordHistoricalInvoice, marginFor, type Ctx, type JournalLine } from './services'
 import { findProductByName, guessForm, importInvoices, resolveProduct, type ImportInvoice } from './importInvoices'
 import { analyzeName, compareNames, FORM_LABEL, priceWithMargin, unitsFromName, type NameInfo } from '../domain/productMatch'
 
@@ -521,7 +521,7 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
         const cost = parseAmount(v.cost)
         const su = parseUnit(v.stockUnit)
         const costBase = cost > 0 ? cost / (units.find((u) => u.unitType === (su && units.some((x) => x.unitType === su) ? su : units.some((x) => x.unitType === 'box') ? 'box' : units[0].unitType))!.factorToBaseUnit) : 0
-        const saleBase = r.unitPrice ? r.unitPrice / def.factorToBaseUnit : opts.marginPct && costBase > 0 ? priceWithMargin(costBase * def.factorToBaseUnit, opts.marginPct) / def.factorToBaseUnit : 0
+        const saleBase = r.unitPrice ? r.unitPrice / def.factorToBaseUnit : opts.marginPct && costBase > 0 ? priceWithMargin(costBase * def.factorToBaseUnit, marginFor(s, { categoryId: catByName(cellText(v.category)), form: cellText(v.form) || FORM_LABEL[info.form] || guessForm(name) }, opts.marginPct)) / def.factorToBaseUnit : 0
         p = saveProduct(s, ctx, {
           name, dosage: cellText(v.dosage), form: cellText(v.form) || FORM_LABEL[info.form] || guessForm(name), categoryId: catByName(cellText(v.category)),
           salePriceBase: saleBase, threshold: Math.max(0, parseAmount(v.threshold) || 0) * def.factorToBaseUnit,
@@ -606,7 +606,7 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
     const out = importInvoices(s, ctx, { format: 'pharmaflow-invoices/1', source: 'tableau', invoices: [...invs.values()] }, opts.locationId, { marginPct: opts.marginPct })
     res.created = out.created; res.skipped = out.skipped; res.invoiceIds = out.ids
     const priced = s.products.slice(before).filter((p) => p.salePriceBase > 0).length
-    res.detail.push(`${out.created} facture(s)${mode === 'draft' ? ' en brouillon' : ''}${out.products ? `, ${out.products} nouveau(x) produit(s)${priced ? ` (${priced} avec prix de vente = achat + ${opts.marginPct} %)` : ''}` : ''}${out.suppliers ? `, ${out.suppliers} nouveau(x) fournisseur(s)` : ''}.`)
+    res.detail.push(`${out.created} facture(s)${mode === 'draft' ? ' en brouillon' : ''}${out.products ? `, ${out.products} nouveau(x) produit(s)${priced ? ` (${priced} avec prix de vente = achat + marge)` : ''}` : ''}${out.suppliers ? `, ${out.suppliers} nouveau(x) fournisseur(s)` : ''}.`)
     if (out.skipped) res.detail.push(`${out.skipped} facture(s) déjà présente(s), ignorée(s).`)
     if (mode === 'history') {
       let ok = 0, paidTotal = 0

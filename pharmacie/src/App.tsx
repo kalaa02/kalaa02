@@ -12,6 +12,7 @@ import { Stock } from './features/Stock'
 import { InvoicePage, Purchasing } from './features/Purchasing'
 import { Cash } from './features/Cash'
 import { Inventories, InventorySessionPage } from './features/Inventory'
+import { GuidedCount } from './features/GuidedCount'
 import { Restock } from './features/Restock'
 import { Reports } from './features/Reports'
 import { Attendance, Notifications } from './features/Misc'
@@ -41,6 +42,7 @@ export default function App() {
           <Route path="achats/:id" element={<InvoicePage />} />
           <Route path="caisse" element={<Cash />} />
           <Route path="inventaires" element={<Inventories />} />
+          <Route path="inventaires/guide" element={<GuidedCount />} />
           <Route path="inventaires/:id" element={<InventorySessionPage />} />
           <Route path="reappro" element={<Restock />} />
           <Route path="notifications" element={<Notifications />} />

@@ -5,7 +5,7 @@ import { analyzeName, findSimilarProduct, FORM_LABEL, priceWithMargin, unitsFrom
 import { suggestCategory } from '../domain/productAssist'
 import { DomainError, normalize } from '../domain/rules'
 import { uid } from '../domain/format'
-import { audit, saveInvoiceDraft, type Ctx } from './services'
+import { audit, marginFor, saveInvoiceDraft, type Ctx } from './services'
 
 export interface ImportLine { name: string; qty: number; unitPrice: number; total?: number; flag?: string; note?: string; expiryDate?: string; batch?: string; productId?: string
   /** unité des quantités et prix : 'largest' = boîte (le plus grand conditionnement) ; absent = unité de base */
@@ -127,7 +127,7 @@ export function importInvoices(s: AppState, ctx: Ctx, f: ImportFile, locationId:
       // nouveau produit sans prix : prix de vente = coût + marge, arrondi sur l'unité de vente habituelle
       if (opts.marginPct && !(p.salePriceBase > 0) && unitCost > 0) {
         const def = p.units.find((u) => u.isDefaultSaleUnit) ?? p.units[0]
-        p.salePriceBase = priceWithMargin(unitCost * def.factorToBaseUnit, opts.marginPct) / def.factorToBaseUnit
+        p.salePriceBase = priceWithMargin(unitCost * def.factorToBaseUnit, marginFor(s, p, opts.marginPct)) / def.factorToBaseUnit
       }
       return {
         productId: p.id, quantityBase: l.qty * factor, purchasePriceBase: Math.round(unitCost * 10000) / 10000, expiryDate: l.expiryDate ?? '', batchNumber: l.batch || undefined, rawName: l.name,

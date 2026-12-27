@@ -7,6 +7,7 @@ import type {
 import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, normalize, sellableQty, similarity, toBase, todayISO, unitPrice, unitWord, linePrice, SUPPLIER_PAYMENT_CATEGORY, CITY_PURCHASE_CATEGORY, CITY_PURCHASE_METHOD } from '../domain/rules'
 import { uid } from '../domain/format'
 import { codeKey, findByCode, productCode } from '../domain/gs1'
+import { priceWithMargin } from '../domain/productMatch'
 
 export interface Ctx { actor: User; now: string; online: boolean }
 
@@ -1437,4 +1438,100 @@ export function createJournalSale(
   const diffs = sale.items.filter((it) => it.catalogPrice && Math.abs(it.unitPrice - it.catalogPrice) >= 1).length
   audit(s, ctx, args.source === 'import' ? 'sale.import' : 'sale.journal', 'sale', sale.id, { date: args.date, total: sale.total, declaredTotal: args.declaredTotal, lines: sale.items.length, priceDiffs: diffs, noStock: missing.length })
   return sale
+}
+
+// ---------- Inventaire guidé, seuils automatiques, marges ----------
+
+export interface CountEntry { quantityBase: number; expiryDate: string; batchNumber?: string }
+
+/**
+ * Comptage d'un produit en rayon (inventaire guidé) : le stock vendable de l'emplacement devient exactement
+ * la somme comptée, une ligne par date de péremption. Rien en rayon = liste vide (stock remis à 0).
+ */
+export function recordStockCount(s: AppState, ctx: Ctx, a: { productId: string; locationId: string; entries: CountEntry[] }) {
+  const p = getProduct(s, a.productId)
+  for (const e of a.entries) {
+    if (!(e.quantityBase > 0) || !Number.isInteger(e.quantityBase)) throw new DomainError('VALIDATION_ERROR', `${p.name} : quantité comptée invalide.`)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(e.expiryDate)) throw new DomainError('VALIDATION_ERROR', `${p.name} : date de péremption obligatoire pour chaque quantité.`)
+  }
+  const current = sellableQty(p.id, s.balances, s.lots, a.locationId)
+  const fresh = !s.movements.some((m) => m.productId === p.id)
+  if (!(fresh && can(s, ctx.actor, 'catalog.edit'))) authorize(s, ctx, 'stock.adjust')
+  if (current > 0) setSellableStock(s, ctx, { productId: p.id, locationId: a.locationId, targetBase: 0, reason: 'Inventaire : stock recompté' })
+  const cost = p.purchasePriceBase ?? 0
+  for (const e of a.entries) addOpeningStock(s, ctx, { productId: p.id, quantityBase: e.quantityBase, expiryDate: e.expiryDate, purchasePriceBase: cost, locationId: a.locationId, batchNumber: e.batchNumber })
+  p.lastCountedAt = ctx.now
+  audit(s, ctx, 'inventory.guided_count', 'product', p.id, { before: current, after: a.entries.reduce((x, e) => x + e.quantityBase, 0) })
+  return true
+}
+
+/** Consommation moyenne par jour (unités de base) : ventes des 60 derniers jours, ou achats des 90 derniers jours si plus élevés. */
+export function dailyConsumption(s: AppState, productId: string, today = todayISO()): number {
+  const t = new Date(`${today}T12:00:00Z`).getTime()
+  const since = (days: number) => new Date(t - days * 86400000).toISOString().slice(0, 10)
+  const sold = s.movements.filter((m) => m.productId === productId && m.type === 'sale_out' && m.createdAt.slice(0, 10) >= since(60)).reduce((a, m) => a - m.quantityDeltaBase, 0)
+  const invs = s.invoices.filter((i) => i.status === 'validated' && i.invoiceDate >= since(90) && i.lines.some((l) => l.productId === productId))
+  const bought = invs.reduce((a, i) => a + i.lines.filter((l) => l.productId === productId).reduce((x, l) => x + l.quantityBase, 0), 0)
+  const first = invs.reduce((a, i) => (i.invoiceDate < a ? i.invoiceDate : a), today)
+  const span = Math.max(30, (t - new Date(`${first}T12:00:00Z`).getTime()) / 86400000)
+  return Math.max(sold / 60, bought / span)
+}
+
+/**
+ * Seuils d'alerte automatiques = N jours de consommation, arrondis à l'unité de vente habituelle (au moins 1).
+ * `onlyEmpty` : seulement les produits sans seuil. Rend le nombre de produits modifiés.
+ */
+export function applyAutoThresholds(s: AppState, ctx: Ctx, a: { days: number; onlyEmpty: boolean }): number {
+  authorize(s, ctx, 'catalog.edit')
+  if (!(a.days > 0)) throw new DomainError('VALIDATION_ERROR', 'Nombre de jours invalide.')
+  let n = 0
+  for (const p of s.products) {
+    if (p.deletedAt || !p.active || (a.onlyEmpty && p.threshold > 0)) continue
+    const rate = dailyConsumption(s, p.id)
+    if (!(rate > 0)) continue
+    const f = (p.units.find((u) => u.isDefaultSaleUnit) ?? p.units[0]).factorToBaseUnit
+    const th = Math.max(f, Math.ceil((rate * a.days) / f) * f)
+    if (th !== p.threshold) { p.threshold = th; p.updatedAt = ctx.now; n++ }
+  }
+  if (s.settings.thresholdDays !== a.days) s.settings.thresholdDays = a.days
+  audit(s, ctx, 'product.auto_threshold', 'product', '*', { days: a.days, changed: n })
+  return n
+}
+
+/** Marge applicable à un produit : catégorie, sinon forme, sinon marge par défaut. */
+export function marginFor(s: Pick<AppState, 'settings'>, p: Pick<Product, 'categoryId' | 'form'>, fallback?: number): number {
+  const st = s.settings
+  const byCat = st.marginByCategory?.[p.categoryId]
+  if (byCat !== undefined && byCat > 0) return byCat
+  const byForm = Object.entries(st.marginByForm ?? {}).find(([f]) => normalize(f) === normalize(p.form ?? ''))?.[1]
+  if (byForm !== undefined && byForm > 0) return byForm
+  return fallback ?? (st.defaultMargin && st.defaultMargin > 0 ? st.defaultMargin : 30)
+}
+
+/** Prix de vente proposés (coût + marge) pour les produits sans prix ayant un prix d'achat. Rend le nombre fixé. */
+export function priceProductsWithoutPrice(s: AppState, ctx: Ctx): number {
+  authorize(s, ctx, 'catalog.edit')
+  let n = 0
+  for (const p of s.products) {
+    if (p.deletedAt || p.salePriceBase > 0) continue
+    const cost = p.purchasePriceBase && p.purchasePriceBase > 0 ? p.purchasePriceBase : [...s.lots].reverse().find((l) => l.productId === p.id && l.purchasePriceBase > 0)?.purchasePriceBase
+    if (!cost) continue
+    const f = (p.units.find((u) => u.isDefaultSaleUnit) ?? p.units[0]).factorToBaseUnit
+    p.salePriceBase = priceWithMargin(cost * f, marginFor(s, p)) / f
+    p.updatedAt = ctx.now
+    n++
+  }
+  audit(s, ctx, 'product.auto_price', 'product', '*', { priced: n })
+  return n
+}
+
+/** Fusion guidée : « ce ne sont pas les mêmes produits » (ne plus les proposer comme doublons). */
+export function markDistinct(s: AppState, ctx: Ctx, ids: string[]) {
+  authorize(s, ctx, 'catalog.edit')
+  for (const id of ids) {
+    const p = getProduct(s, id)
+    const others = ids.filter((x) => x !== id)
+    p.distinctFrom = [...new Set([...(p.distinctFrom ?? []), ...others])]
+    p.updatedAt = ctx.now
+  }
 }

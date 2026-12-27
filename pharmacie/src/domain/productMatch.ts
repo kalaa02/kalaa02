@@ -311,6 +311,7 @@ export function duplicateGroups(products: Product[]): Map<string, number> {
   const find = (id: string): string => { const q = parent.get(id); if (!q || q === id) return id; const r = find(q); parent.set(id, r); return r }
   for (const b of buckets.values()) {
     for (let i = 0; i < b.length; i++) for (let j = i + 1; j < b.length; j++) {
+      if (b[i].p.distinctFrom?.includes(b[j].p.id) || b[j].p.distinctFrom?.includes(b[i].p.id)) continue
       if (compareNames(b[i].a, b[j].a)) parent.set(find(b[j].p.id), find(b[i].p.id))
     }
   }

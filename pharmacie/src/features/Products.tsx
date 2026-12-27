@@ -15,6 +15,7 @@ import { Badge, Button, Card, UrgencyBadge, UrgencyLegend, cx, Empty, Input, Pag
 import { useStore } from '../data/store'
 import { productLabel, useCan, usePurchaseCosts, useStockMap } from '../data/selectors'
 import { duplicateGroups, searchScore } from '../domain/productMatch'
+import { DuplicateWizard } from './DuplicateWizard'
 import { unitTitle, unitWord, describeQty, normalize, unitPrice, discountUnitPrice, todayISO } from '../domain/rules'
 import { money } from '../domain/format'
 import type { Product } from '../domain/types'
@@ -44,6 +45,7 @@ export function Products() {
   const canCatalog = can('catalog.edit')
   const canSelect = canReset || canCatalog
   const [merging, setMerging] = useState(false)
+  const [wizard, setWizard] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const canQuick = can('catalog.edit') || can('stock.adjust') || can('lot.edit')
   // Mode « Modifier dans la liste » : mémorisé sur cet appareil, désactivé par défaut (pas de changement par erreur).
@@ -151,6 +153,9 @@ export function Products() {
           </div>
         </div>
         <UrgencyLegend className="px-4 py-2 border-b border-slate-100" />
+        {filter === 'doublons' && canCatalog && <div className="flex flex-wrap items-center gap-3 border-b border-amber-100 bg-amber-50 px-4 py-2.5 text-sm text-amber-800">
+          <span>Produits qui semblent identiques (écrits autrement). Examinez-les deux par deux :</span>
+          <Button size="sm" icon={GitMerge} onClick={() => setWizard(true)}>Fusion guidée</Button></div>}
         {editMode && <p className="px-4 py-2.5 text-sm bg-amber-50 text-amber-800 border-b border-amber-100">
           Modification rapide : chaque case est enregistrée quand vous la quittez (ou avec Entrée) ; Échap annule. Un changement de stock crée un ajustement visible dans l'historique.
           Pour un produit sans lot, choisissez d'abord la péremption, puis tapez le stock.</p>}
@@ -218,6 +223,7 @@ export function Products() {
         else toast("Ce code n'est associé à aucun produit.", 'danger')
       }} />
       {resetting && <ResetStockModal target={resetting === 'all' ? { all: true } : { productIds: [...sel] }} onClose={() => setResetting(false)} onDone={() => { setResetting(false); setSel(new Set()) }} />}
+      {wizard && <DuplicateWizard onClose={() => setWizard(false)} />}
       {merging && <MergeProductsModal ids={[...sel]} onClose={() => setMerging(false)} onDone={() => { setMerging(false); setSel(new Set()) }} />}
       {deleting && <DeleteProductsModal ids={[...sel]} onClose={() => setDeleting(false)} onDone={() => { setDeleting(false); setSel(new Set()) }} />}
       {catalog && <CatalogSettings onClose={() => setCatalog(false)} />}

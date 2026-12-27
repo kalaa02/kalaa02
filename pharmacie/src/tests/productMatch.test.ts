@@ -120,3 +120,50 @@ describe('doublons probables du catalogue', () => {
     expect(g.has(c.id)).toBe(false)
   })
 })
+
+describe('inventaire guidé, seuils automatiques, marges', () => {
+  const units = [{ unitType: 'box' as const, factorToBaseUnit: 100, isDefaultSaleUnit: false }, { unitType: 'blister' as const, factorToBaseUnit: 10, isDefaultSaleUnit: true }, { unitType: 'unit' as const, factorToBaseUnit: 1, isDefaultSaleUnit: false }]
+  const mk = (s: ReturnType<typeof setup>['s'], ctx: S.Ctx, name: string, extra: Partial<S.ProductInput> = {}) =>
+    S.saveProduct(s, ctx, { name, dosage: '', form: 'Comprimé', categoryId: s.categories[0].id, salePriceBase: 0, threshold: 0, controlled: false, barcodes: [], aliases: [], units, ...extra })
+  it('le comptage remplace le stock, une ligne par péremption ; « rien en rayon » remet à 0', () => {
+    const { s, ctx, loc } = setup()
+    const p = mk(s, ctx, 'Para')
+    S.recordStockCount(s, ctx, { productId: p.id, locationId: loc, entries: [{ quantityBase: 230, expiryDate: '2028-06-30' }, { quantityBase: 100, expiryDate: '2027-01-31', batchNumber: 'L1' }] })
+    expect(sellableQty(p.id, s.balances, s.lots, loc)).toBe(330)
+    expect(s.products.find((x) => x.id === p.id)!.lastCountedAt).toBe(ctx.now)
+    S.recordStockCount(s, ctx, { productId: p.id, locationId: loc, entries: [{ quantityBase: 50, expiryDate: '2028-06-30' }] })
+    expect(sellableQty(p.id, s.balances, s.lots, loc)).toBe(50)
+    S.recordStockCount(s, ctx, { productId: p.id, locationId: loc, entries: [] })
+    expect(sellableQty(p.id, s.balances, s.lots, loc)).toBe(0)
+    expect(() => S.recordStockCount(s, ctx, { productId: p.id, locationId: loc, entries: [{ quantityBase: 5, expiryDate: '' }] })).toThrow(/péremption/)
+  })
+  it('seuil = 10 jours de consommation (achats), arrondi à la plaquette', () => {
+    const { s, ctx, loc } = setup()
+    const p = mk(s, ctx, 'Amox')
+    const today = new Date().toISOString().slice(0, 10)
+    const d = S.saveInvoiceDraft(s, ctx, { supplierId: s.suppliers[0]?.id ?? S.saveSupplier(s, ctx, { name: 'G', phone: '' }).id, invoiceNumber: 'H1', invoiceDate: today, locationId: loc, declaredTotal: 0, lines: [{ productId: p.id, quantityBase: 600, purchasePriceBase: 50, expiryDate: '' }] })
+    S.recordHistoricalInvoice(s, ctx, d.id, { paid: true })
+    // 600 comprimés achetés sur 30 jours minimum → 20/jour → 10 jours = 200 = 20 plaquettes
+    expect(S.applyAutoThresholds(s, ctx, { days: 10, onlyEmpty: true })).toBe(1)
+    expect(s.products.find((x) => x.id === p.id)!.threshold).toBe(200)
+  })
+  it('marge : catégorie, sinon forme, sinon défaut', () => {
+    const { s, ctx } = setup()
+    S.updateSettings(s, ctx, { defaultMargin: 30, marginByForm: { Injectable: 25 }, marginByCategory: { [s.categories[1].id]: 40 } })
+    expect(S.marginFor(s, { categoryId: s.categories[0].id, form: 'Comprimé' })).toBe(30)
+    expect(S.marginFor(s, { categoryId: s.categories[0].id, form: 'Injectable' })).toBe(25)
+    expect(S.marginFor(s, { categoryId: s.categories[1].id, form: 'Injectable' })).toBe(40)
+    const p = mk(s, ctx, 'Genta', { form: 'Injectable', units: [{ unitType: 'box', factorToBaseUnit: 1, isDefaultSaleUnit: true }] })
+    S.setPurchasePrice(s, ctx, p.id, 1000)
+    expect(S.priceProductsWithoutPrice(s, ctx)).toBe(1)
+    expect(s.products.find((x) => x.id === p.id)!.salePriceBase).toBe(1250)
+  })
+  it('« produits différents » : plus proposés comme doublons', async () => {
+    const { duplicateGroups } = await import('../domain/productMatch')
+    const { s, ctx } = setup()
+    const a = mk(s, ctx, 'KETAMIN INJ'), b = mk(s, ctx, 'KETAMINE AMP INJ')
+    expect(duplicateGroups(s.products.filter((p) => !p.deletedAt)).has(a.id)).toBe(true)
+    S.markDistinct(s, ctx, [a.id, b.id])
+    expect(duplicateGroups(s.products.filter((p) => !p.deletedAt)).has(a.id)).toBe(false)
+  })
+})

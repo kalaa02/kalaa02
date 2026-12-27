@@ -59,6 +59,10 @@ export interface Product {
   deletedAt?: string
   /** produit qui a repris son stock et son historique */
   mergedInto?: string
+  /** produits signalés « pas le même produit » à la fusion guidée des doublons */
+  distinctFrom?: string[]
+  /** dernier comptage en rayon (inventaire guidé) */
+  lastCountedAt?: string
   createdAt: string
   updatedAt: string
 }
@@ -353,6 +357,16 @@ export interface Settings {
   forms?: string[]
   /** Conditionnements ajoutés par la pharmacie */
   packagings?: PackagingPreset[]
+  /** marge par défaut pour proposer le prix de vente (%) ; absente = 30 */
+  defaultMargin?: number
+  /** marge par forme (« Injectable » → 25) */
+  marginByForm?: Record<string, number>
+  /** marge par catégorie (id → %) : prioritaire sur la forme */
+  marginByCategory?: Record<string, number>
+  /** seuil d'alerte automatique = N jours de consommation ; absent = 10 */
+  thresholdDays?: number
+  /** début de l'inventaire guidé en cours (les produits comptés depuis sont « faits ») */
+  stockCountSince?: string
 }
 
 /** Synchronisation en ligne (Firebase) — propre à l'appareil, jamais envoyé. */
