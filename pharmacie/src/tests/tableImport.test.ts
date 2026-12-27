@@ -108,7 +108,7 @@ describe('import de tableaux', () => {
       ['Sifa', '1', '09/12/2026', 'Panal', 1, 3335, 3335],
       ['Sifa', '1', '09/12/2026', 'Sans prix', 1, '', ''],
     ], loc)
-    expect(pv.map((r) => r.status)).toEqual(['warn', 'warn', 'error'])
+    expect(pv.map((r) => r.status)).toEqual(['warn', 'ok', 'error'])
     res()
     const inv = s.invoices[0]
     expect(inv.lines).toHaveLength(2)
@@ -153,7 +153,7 @@ describe('import de tableaux', () => {
 describe('changement de conditionnement', () => {
   it('produit reçu « à la boîte » vendu ensuite à la plaquette : stock et prix convertis', () => {
     const { s, ctx, loc } = setup()
-    run(s, ctx, 'invoices', [['Fournisseur', 'N° facture', 'Produit', 'Qté', 'PU', 'Péremption'], ['G', '1', 'Amoxicilline 500 B/30', 2, 6000, '12/2030']], loc, { autoValidate: true }).res()
+    run(s, ctx, 'invoices', [['Fournisseur', 'N° facture', 'Produit', 'Qté', 'PU', 'Péremption'], ['G', '1', 'Amoxicilline 500', 2, 6000, '12/2030']], loc, { autoValidate: true }).res()
     const p = s.products[0]
     expect(p.units).toEqual([{ unitType: 'box', factorToBaseUnit: 1, isDefaultSaleUnit: true }])
     expect(sellableQty(p.id, s.balances, s.lots)).toBe(2)

@@ -1,7 +1,7 @@
 import { findByCode, parseGs1 } from '../domain/gs1'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, ClipboardCheck, EyeOff, Lock, Plus, ScanBarcode, CheckCircle2, Trash2 } from 'lucide-react'
+import { ArrowLeft, ClipboardCheck, ClipboardList, EyeOff, Lock, Plus, ScanBarcode, CheckCircle2, Trash2 } from 'lucide-react'
 import { Badge, Button, Card, Confirm, Empty, Field, Input, Modal, PageHeader, Progress, Select, Table, Tabs, cx } from '../components/ui'
 import { act, toast, useStore } from '../data/store'
 import { closeInventory, countInventory, deleteInventory, startInventory } from '../data/services'
@@ -19,7 +19,7 @@ export function Inventories() {
   const list = s.inventories.filter((x) => !x.deletedAt)
   return (
     <div>
-      <PageHeader title="Inventaires" subtitle="Comptage manuel ou par scan · écarts justifiés avant clôture" icon={ClipboardCheck} actions={<Button icon={Plus} onClick={() => setOpen(true)}>Nouvel inventaire</Button>} />
+      <PageHeader title="Inventaires" subtitle="Comptage manuel ou par scan · écarts justifiés avant clôture" icon={ClipboardCheck} actions={<><Link to="/inventaires/guide"><Button variant="secondary" icon={ClipboardList}>Inventaire guidé (tout le catalogue)</Button></Link><Button icon={Plus} onClick={() => setOpen(true)}>Nouvel inventaire</Button></>} />
       {list.length === 0 ? <Card><Empty icon={ClipboardCheck} title="Aucun inventaire" text="Lancez une session par emplacement, catégorie ou sur tout le stock." action={<Button icon={Plus} onClick={() => setOpen(true)}>Démarrer</Button>} /></Card> : (
         <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
           {list.map((inv) => {

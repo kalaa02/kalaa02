@@ -1,11 +1,15 @@
 // Import de factures fournisseurs transcrites (fichier JSON « pharmaflow-invoices/1 »).
 // Les factures arrivent en BROUILLON : rien n'entre en stock avant validation humaine (RG-014).
-import type { AppState, Product } from '../domain/types'
+import type { AppState, Product, UnitType } from '../domain/types'
+import { analyzeName, findSimilarProduct, FORM_LABEL, priceWithMargin, unitsFromName, type NameInfo } from '../domain/productMatch'
+import { suggestCategory } from '../domain/productAssist'
 import { DomainError, normalize } from '../domain/rules'
 import { uid } from '../domain/format'
-import { audit, saveInvoiceDraft, type Ctx } from './services'
+import { audit, marginFor, saveInvoiceDraft, type Ctx } from './services'
 
-export interface ImportLine { name: string; qty: number; unitPrice: number; total?: number; flag?: string; note?: string; expiryDate?: string; batch?: string; productId?: string }
+export interface ImportLine { name: string; qty: number; unitPrice: number; total?: number; flag?: string; note?: string; expiryDate?: string; batch?: string; productId?: string
+  /** unité des quantités et prix : 'largest' = boîte (le plus grand conditionnement) ; absent = unité de base */
+  unit?: UnitType | 'largest' }
 export interface ImportInvoice {
   supplier: string; number: string; date: string; client?: string; page?: string
   lines: ImportLine[]; declaredSubtotal?: number | null; declaredTotal?: number | null
@@ -68,11 +72,22 @@ export function planImport(s: AppState, f: ImportFile): ImportPlan {
 }
 
 /** Crée fournisseurs, produits (prix de vente à définir) et factures en brouillon. */
-export function importInvoices(s: AppState, ctx: Ctx, f: ImportFile, locationId: string) {
+export interface ImportInvoicesOptions { /** marge pour le prix de vente des nouveaux produits (%), absent = prix à définir */ marginPct?: number }
+
+/** Produit du catalogue pour un nom de facture : nom identique ou alias, sinon même produit écrit autrement (dosage, forme, conditionnement identiques). */
+export function resolveProduct(s: AppState, name: string, cache?: Map<string, NameInfo>): { product?: Product; level?: 'exact' | 'sure' | 'maybe' } {
+  const exact = findProductByName(s, name)
+  if (exact) return { product: exact, level: 'exact' }
+  const sim = findSimilarProduct(s.products, name, cache)
+  return sim ? { product: sim.product, level: sim.level } : {}
+}
+
+export function importInvoices(s: AppState, ctx: Ctx, f: ImportFile, locationId: string, opts: ImportInvoicesOptions = {}) {
   if (ctx.actor.role !== 'manager') throw new DomainError('FORBIDDEN', 'Seul le Responsable peut importer des factures.')
   let created = 0, skipped = 0, products = 0, suppliers = 0
   const ids: string[] = []
   let catId = s.categories.find((c) => c.name === 'À classer' && !c.archived)?.id
+  const cache = new Map<string, NameInfo>()
   for (const inv of f.invoices) {
     let sup = s.suppliers.find((x) => keyOf(x.name) === keyOf(inv.supplier))
     if (!sup) {
@@ -83,20 +98,39 @@ export function importInvoices(s: AppState, ctx: Ctx, f: ImportFile, locationId:
     if (s.invoices.some((x) => x.supplierId === sup.id && x.invoiceNumber.trim() === inv.number.trim())) { skipped++; continue }
     const vat = inv.vatPct && inv.vatPct > 0 ? inv.vatPct : 0
     const lines = inv.lines.map((l) => {
-      let p = (l.productId ? s.products.find((x) => x.id === l.productId) : undefined) ?? findProductByName(s, l.name)
+      let p = l.productId ? s.products.find((x) => x.id === l.productId) : undefined
       if (!p) {
-        if (!catId) { catId = uid('cat_'); s.categories.push({ id: catId, name: 'À classer', color: '#64748B' }) }
+        // même produit écrit autrement (« ERYTHROMICIN 250MG 10*10 CES » = « ERYTHROMYCINE 250MG 10X10 CES ») : regroupé, l'autre nom devient un alias
+        const r = resolveProduct(s, l.name, cache)
+        if (r.product && r.level !== 'maybe') p = r.product
+      }
+      if (!p) {
+        const info = analyzeName(l.name)
+        const suggested = suggestCategory(s, l.name, info.ingredient ?? '')
+        if (!suggested && !catId) { catId = uid('cat_'); s.categories.push({ id: catId, name: 'À classer', color: '#64748B' }) }
         const controlled = /contr[ôo]l|barr/i.test(l.flag ?? '')
+        // conditionnement lu dans le nom : « 10*10 CES » → boîte de 10 plaquettes de 10 comprimés, vendu à la plaquette
+        const { units, unitName } = l.unit === 'largest' ? unitsFromName(info) : { units: [{ unitType: 'box' as const, factorToBaseUnit: 1, isDefaultSaleUnit: true }], unitName: undefined }
         p = {
-          id: uid('p_'), name: l.name, dosage: '', form: guessForm(l.name), categoryId: catId, salePriceBase: 0, threshold: 0,
-          controlled, barcodes: [], aliases: [], units: [{ unitType: 'box', factorToBaseUnit: 1, isDefaultSaleUnit: true }],
+          id: uid('p_'), name: l.name.trim(), dosage: '', form: FORM_LABEL[info.form] ?? guessForm(l.name), categoryId: suggested || catId!, salePriceBase: 0, threshold: 0,
+          controlled, barcodes: [], aliases: [], units, unitName, activeIngredient: info.ingredient, supplierId: sup.id,
           active: true, createdAt: ctx.now, updatedAt: ctx.now,
         }
         s.products.push(p); products++
-        audit(s, ctx, 'product.create', 'product', p.id, { name: p.name, source: 'import', salePrice: 'à définir' }, controlled)
+        audit(s, ctx, 'product.create', 'product', p.id, { name: p.name, source: 'import', salePrice: opts.marginPct ? `marge ${opts.marginPct} %` : 'à définir' }, controlled)
+      } else if (normalize(p.name) !== normalize(l.name) && !p.aliases.some((a) => normalize(a) === normalize(l.name))) {
+        p.aliases.push(l.name.trim()); p.updatedAt = ctx.now
+      }
+      if (!p.supplierId) p.supplierId = sup.id
+      const factor = !l.unit ? 1 : l.unit === 'largest' ? Math.max(...p.units.map((u) => u.factorToBaseUnit)) : p.units.find((u) => u.unitType === l.unit)?.factorToBaseUnit ?? 1
+      const unitCost = (vat ? l.unitPrice * (1 + vat / 100) : l.unitPrice) / factor
+      // nouveau produit sans prix : prix de vente = coût + marge, arrondi sur l'unité de vente habituelle
+      if (opts.marginPct && !(p.salePriceBase > 0) && unitCost > 0) {
+        const def = p.units.find((u) => u.isDefaultSaleUnit) ?? p.units[0]
+        p.salePriceBase = priceWithMargin(unitCost * def.factorToBaseUnit, marginFor(s, p, opts.marginPct)) / def.factorToBaseUnit
       }
       return {
-        productId: p.id, quantityBase: l.qty, purchasePriceBase: vat ? Math.round(l.unitPrice * (1 + vat / 100) * 10000) / 10000 : l.unitPrice, expiryDate: l.expiryDate ?? '', batchNumber: l.batch || undefined, rawName: l.name,
+        productId: p.id, quantityBase: l.qty * factor, purchasePriceBase: Math.round(unitCost * 10000) / 10000, expiryDate: l.expiryDate ?? '', batchNumber: l.batch || undefined, rawName: l.name,
         flag: l.flag, note: l.note,
       }
     })

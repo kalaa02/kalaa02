@@ -8,8 +8,9 @@ import { DomainError, EXPENSE_CATEGORIES, dayOf, normalize, similarity, todayISO
 import { uid } from '../domain/format'
 import { matchProduct } from '../domain/journalText'
 import { suggestCategory } from '../domain/productAssist'
-import { addExpense, addOpeningStock, can, createJournalSale, previewSale, saveProduct, saveSupplier, setDiscountPrice, setPurchasePrice, updateLotInfo, validateInvoice, type Ctx, type JournalLine } from './services'
-import { findProductByName, guessForm, importInvoices, type ImportInvoice } from './importInvoices'
+import { addExpense, addOpeningStock, can, createJournalSale, previewSale, saveProduct, saveSupplier, setDiscountPrice, setPurchasePrice, updateLotInfo, validateInvoice, recordHistoricalInvoice, marginFor, type Ctx, type JournalLine } from './services'
+import { findProductByName, guessForm, importInvoices, resolveProduct, type ImportInvoice } from './importInvoices'
+import { analyzeName, compareNames, FORM_LABEL, priceWithMargin, unitsFromName, type NameInfo } from '../domain/productMatch'
 
 export type TableKind = 'products' | 'sales' | 'invoices' | 'expenses'
 export type Cell = string | number | boolean | Date | null | undefined
@@ -38,8 +39,8 @@ export const KINDS: Record<TableKind, { label: string; text: string; fields: Fie
       F('stockQty', 'Stock actuel', ['stock actuel', 'stock', 'quantite en stock', 'qte stock', 'quantite', 'qte'], { not: ['minimum', 'mini', 'min', 'seuil', 'compte', 'unite'] }),
       F('stockUnit', 'Stock compté en', ['unite du stock', 'stock en', 'compte en']),
       F('expiry', 'Péremption', ['peremption', 'date de peremption', 'expiration', 'date exp', 'exp', 'dlu', 'perime le']),
-      F('cost', "Prix d'achat", ["prix d'achat", 'prix achat', 'pa', 'cout', 'prix de revient', 'p a']),
-      F('depot', 'Dépôt', ['depot', 'depot de provenance', 'provenance', 'fournisseur', 'grossiste']),
+      F('cost', "Prix d'achat", ["prix d'achat", 'prix achat', 'dernier pa', 'dernier prix d achat', 'pa', 'cout', 'prix de revient', 'p a']),
+      F('depot', 'Dépôt', ['depot', 'depot de provenance', 'provenance', 'dernier fournisseur', 'fournisseur', 'grossiste']),
     ],
   },
   sales: {
@@ -69,6 +70,7 @@ export const KINDS: Record<TableKind, { label: string; text: string; fields: Fie
       F('discountAmount', 'Remise (FC)', ['remise', 'montant remise', 'remise fc', 'remise montant', 'escompte'], { not: ['pct', 'taux', 'pourcentage'], hint: 'par facture' }),
       F('vat', 'TVA %', ['tva', 'tva pct', 'taux tva', 'taux de tva', 'tva en pct'], { not: ['montant'], hint: 'par facture' }),
       F('total', 'Total facture', ['total facture', 'net a payer', 'montant facture', 'total net', 'total ttc', 'net facture', 'montant a payer'], { hint: 'par facture, pour contrôle' }),
+      F('note', 'Note', ['note', 'notes', 'remarque', 'observation', 'commentaire'], { hint: '« Remise 5 % » y est reconnue' }),
     ],
   },
   expenses: {
@@ -197,6 +199,8 @@ export interface PreviewRow {
   /** « nouveau » : sera créé (produits, factures) */
   isNew?: boolean
   matchScore?: number
+  /** produit du catalogue qui ressemble (doublon probable) : à confirmer */
+  suggestId?: string
   v: Record<string, Cell>
   // valeurs interprétées
   date?: string; qty?: number; unit?: UnitType; amount?: number; unitPrice?: number; expiry?: string
@@ -251,12 +255,23 @@ export function readInvoiceHeader(s: AppState, rows: Cell[][], headerRow: number
 
 export function buildPreview(s: AppState, kind: TableKind, rows: Cell[][], headerRow: number, map: Mapping, opts: PreviewOptions): PreviewRow[] {
   const today = todayISO()
+  const cache = new Map<string, NameInfo>()
+  // nouveaux produits déjà vus dans ce fichier : un même produit écrit autrement n'est créé qu'une fois
+  const fresh: { info: NameInfo; line: number; name: string }[] = []
+  const freshCheck = (row: PreviewRow, name: string, warn: (m: string) => void) => {
+    const info = analyzeName(name)
+    const twin = fresh.find((f) => normalize(f.name) !== normalize(name) && compareNames(info, f.info) === 'sure')
+    const near = twin ? undefined : fresh.find((f) => normalize(f.name) !== normalize(name) && compareNames(info, f.info) === 'maybe')
+    if (twin) row.messages.push(`Même produit que la ligne ${twin.line % 100000} (« ${twin.name} ») : un seul produit créé.`)
+    else if (near) warn(`Ressemble à la ligne ${near.line % 100000} (« ${near.name} ») : créé à part ; fusionnez-les ensuite si c'est le même produit.`)
+    if (!fresh.some((f) => normalize(f.name) === normalize(name))) fresh.push({ info, line: row.line, name })
+  }
   const out: PreviewRow[] = []
   rows.slice(headerRow + 1).forEach((r, i) => {
     const v: Record<string, Cell> = {}
     for (const f of KINDS[kind].fields) { const c = map[f.key]; v[f.key] = c === undefined ? undefined : r[c] }
     // Facture : fournisseur, n°, date, total… pris dans l'en-tête quand ils ne sont pas dans une colonne
-    if (kind === 'invoices' && opts.header && cellText(v.name)) {
+    if (kind === 'invoices' && opts.header && cellText(v.name) && map.number === undefined) {
       const hd = opts.header
       const fill = (k: string, val: string) => { if (val && cellText(v[k]) === '') v[k] = val }
       fill('supplier', hd.supplier); fill('number', hd.number); fill('date', hd.date ? hd.date.split('-').reverse().join('/') : ''); fill('total', hd.total)
@@ -276,12 +291,17 @@ export function buildPreview(s: AppState, kind: TableKind, rows: Cell[][], heade
     if (kind === 'products') {
       if (!name) err('Nom du produit manquant.')
       const code = cellText(v.barcode).replace(/\.0$/, '')
-      const existing = (code && findByCode(s.products, code)) || (name ? findProductByName(s, name) : undefined)
+      const found = code && findByCode(s.products, code) ? { product: findByCode(s.products, code)!, level: 'exact' as const } : name ? resolveProduct(s, `${name} ${cellText(v.dosage)}`.trim(), cache) : {}
+      const existing = found.product && found.level !== 'maybe' ? found.product : undefined
       const ov = opts.overrides[line]
       if (ov === null) row.isNew = true
       else if (ov) row.productId = ov
-      else if (existing) row.productId = existing.id
-      else row.isNew = true
+      else if (existing) { row.productId = existing.id; if (found.level === 'sure') row.messages.push(`Même produit que « ${existing.name} » (écrit autrement) : mis à jour, pas de doublon.`) }
+      else {
+        row.isNew = true
+        if (found.product) { row.suggestId = found.product.id; warn(`Ressemble à « ${found.product.name} » : même produit ? Sinon il sera créé.`) }
+        else if (name) freshCheck(row, `${name} ${cellText(v.dosage)}`.trim(), warn)
+      }
       const price = parseAmount(v.price)
       if (cellText(v.price) && !(price >= 0)) err(`Prix illisible : « ${cellText(v.price)} ».`)
       row.unitPrice = price >= 0 ? price : undefined
@@ -314,6 +334,16 @@ export function buildPreview(s: AppState, kind: TableKind, rows: Cell[][], heade
       const ov = opts.overrides[line]
       if (ov) { row.productId = ov; row.matchScore = 1 }
       else if (ov === null && kind === 'invoices') row.isNew = true
+      else if (name && kind === 'invoices') {
+        const r = resolveProduct(s, name, cache)
+        if (r.product && r.level === 'exact') { row.productId = r.product.id; row.matchScore = 1 }
+        else if (r.product && r.level === 'sure') { row.productId = r.product.id; row.matchScore = 0.95; row.messages.push(`Même produit que « ${r.product.name} » (écrit autrement) : regroupé.`) }
+        else {
+          row.isNew = true
+          if (r.product) { row.suggestId = r.product.id; warn(`Ressemble à « ${r.product.name} » : même produit ? Sinon il sera créé.`) }
+          else freshCheck(row, name, warn)
+        }
+      }
       else if (name) {
         const exact = findProductByName(s, name)
         const m = exact ? { product: exact, score: 1 } : matchProduct(s.products, name)
@@ -332,15 +362,19 @@ export function buildPreview(s: AppState, kind: TableKind, rows: Cell[][], heade
       row.unitPrice = pu > 0 ? pu : amount > 0 && row.qty! > 0 ? Math.round((amount / row.qty!) * 10000) / 10000 : undefined
       // Ligne gratuite (bonus fournisseur) : prix 0 écrit explicitement.
       if (kind === 'invoices' && row.unitPrice === undefined && pu === 0 && !(amount > 0)) { row.unitPrice = 0; row.amount = 0; warn('Ligne gratuite (prix 0).') }
-      if (amount > 0 && pu > 0 && Math.abs(pu * row.qty! - amount) > Math.max(1, amount * 0.01)) warn(`Quantité × prix (${Math.round(pu * row.qty!)}) ≠ montant (${amount}).`)
+      if (amount > 0 && pu > 0 && Math.abs(pu * row.qty! - amount) > Math.max(1, amount * 0.01)) {
+        // le montant de la ligne fait le total de la facture : c'est lui qui compte, le prix unitaire en est déduit
+        if (kind === 'invoices' && row.qty! > 0) { row.unitPrice = Math.round((amount / row.qty!) * 10000) / 10000; warn(`Quantité × prix (${Math.round(pu * row.qty!)}) ≠ montant (${amount}) : prix unitaire corrigé à ${Math.round(row.unitPrice)} d'après le montant. Vérifiez.`) }
+        else warn(`Quantité × prix (${Math.round(pu * row.qty!)}) ≠ montant (${amount}).`)
+      }
       if (kind === 'invoices') {
         if (!cellText(v.supplier)) err('Fournisseur manquant : indiquez-le dans « En-tête de la facture ».')
         row.date = parseDate(v.date) ?? today
         if (cellText(v.date) && !parseDate(v.date)) warn(`Date illisible « ${cellText(v.date)} » : date du jour utilisée.`)
         if (!(row.unitPrice! >= 0) || row.unitPrice === undefined) err("Prix d'achat manquant (prix unitaire ou montant).")
         row.expiry = parseDate(v.expiry)
-        if (!row.expiry) warn('Sans date de péremption : à compléter avant validation.')
-        if (row.isNew) row.messages.unshift('Nouveau produit (prix de vente à définir).')
+        if (!row.expiry) row.messages.push('Sans date de péremption (à compléter seulement si le stock entre).')
+        if (row.isNew) row.messages.unshift('Nouveau produit.')
       } else {
         row.date = parseDate(v.date)
         if (!row.date) err(`Date illisible : « ${cellText(v.date)} ».`)
@@ -423,7 +457,20 @@ function unitsFrom(perBox: number, perBlister: number, saleUnit?: UnitType): Pro
   return list.map(([unitType, factorToBaseUnit]) => ({ unitType, factorToBaseUnit, isDefaultSaleUnit: unitType === def }))
 }
 
-export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: PreviewRow[], opts: { locationId: string; autoValidate?: boolean }): ImportResult {
+/** Factures importées : brouillon à vérifier, historique sans stock, ou validées avec entrée en stock. */
+export type InvoiceImportMode = 'draft' | 'history' | 'stock'
+export interface ApplyOptions {
+  locationId: string
+  /** ancien réglage : équivaut à mode 'stock' */
+  autoValidate?: boolean
+  mode?: InvoiceImportMode
+  /** factures d'historique déjà payées */
+  paid?: boolean
+  /** prix de vente des nouveaux produits = prix d'achat + marge (%) */
+  marginPct?: number
+}
+
+export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: PreviewRow[], opts: ApplyOptions): ImportResult {
   const rs = rows.filter((r) => r.include && r.status !== 'error')
   if (!rs.length) throw new DomainError('VALIDATION_ERROR', 'Aucune ligne à importer.')
   const res: ImportResult = { lines: rs.length, created: 0, updated: 0, skipped: 0, detail: [] }
@@ -444,7 +491,9 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
       const saleUnit = parseUnit(v.saleUnit)
       let p: Product
       const sameKey = normalize(`${cellText(v.name)} ${cellText(v.dosage)}`)
-      const again = r.isNew ? createdHere.get(sameKey) : undefined
+      // même produit écrit autrement plus haut dans le fichier : pas de doublon
+      const again = r.isNew ? createdHere.get(sameKey) ?? [...createdHere.values()].find((x) => compareNames(analyzeName(`${cellText(v.name)} ${cellText(v.dosage)}`), analyzeName(`${x.name} ${x.dosage}`)) === 'sure') : undefined
+      if (again && normalize(again.name) !== normalize(cellText(v.name)) && !again.aliases.some((a) => normalize(a) === normalize(cellText(v.name)))) again.aliases.push(cellText(v.name))
       if (again) {
         // même produit sur plusieurs lignes (une par date de péremption) : un seul produit, plusieurs lots
         p = again
@@ -452,21 +501,32 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
         const ex = s.products.find((x) => x.id === r.productId)!
         const unit = saleUnit && ex.units.some((u) => u.unitType === saleUnit) ? saleUnit : (ex.units.find((u) => u.isDefaultSaleUnit) ?? ex.units[0]).unitType
         const factor = ex.units.find((u) => u.unitType === unit)!.factorToBaseUnit
+        const raw = cellText(v.name)
+        const aliases = raw && normalize(raw) !== normalize(ex.name) && !ex.aliases.some((a) => normalize(a) === normalize(raw)) ? [...ex.aliases, raw] : ex.aliases
         p = saveProduct(s, ctx, {
           name: ex.name, dosage: cellText(v.dosage) || ex.dosage, form: cellText(v.form) || ex.form, categoryId: cellText(v.category) ? catByName(cellText(v.category)) : ex.categoryId,
           salePriceBase: r.unitPrice !== undefined && cellText(v.price) ? r.unitPrice / factor : ex.salePriceBase,
           threshold: cellText(v.threshold) ? Math.max(0, parseAmount(v.threshold) || 0) * factor : ex.threshold,
-          controlled: ex.controlled, barcodes: code && !ex.barcodes.includes(code) ? [...ex.barcodes, code] : ex.barcodes, aliases: ex.aliases, units: ex.units,
+          controlled: ex.controlled, barcodes: code && !ex.barcodes.includes(code) ? [...ex.barcodes, code] : ex.barcodes, aliases, units: ex.units,
         }, ex.id)
         res.updated++
       } else {
-        const units = unitsFrom(parseAmount(v.perBox) || 0, parseAmount(v.perBlister) || 0, saleUnit)
-        const def = units.find((u) => u.isDefaultSaleUnit)!
         const name = cellText(v.name)
+        // conditionnement et forme lus dans le nom quand les colonnes sont vides (« AMOXY 500MG 10 X 10 CAPS »)
+        const info = analyzeName(`${name} ${cellText(v.dosage)}`)
+        const fromName = !(parseAmount(v.perBox) > 0) && !(parseAmount(v.perBlister) > 0) && !saleUnit ? unitsFromName(info) : undefined
+        const units = fromName?.units ?? unitsFrom(parseAmount(v.perBox) || 0, parseAmount(v.perBlister) || 0, saleUnit)
+        const def = units.find((u) => u.isDefaultSaleUnit)!
+        // sans prix de vente : prix d'achat + marge (prix d'achat compté par boîte sauf unité indiquée)
+        const cost = parseAmount(v.cost)
+        const su = parseUnit(v.stockUnit)
+        const costBase = cost > 0 ? cost / (units.find((u) => u.unitType === (su && units.some((x) => x.unitType === su) ? su : units.some((x) => x.unitType === 'box') ? 'box' : units[0].unitType))!.factorToBaseUnit) : 0
+        const saleBase = r.unitPrice ? r.unitPrice / def.factorToBaseUnit : opts.marginPct && costBase > 0 ? priceWithMargin(costBase * def.factorToBaseUnit, marginFor(s, { categoryId: catByName(cellText(v.category)), form: cellText(v.form) || FORM_LABEL[info.form] || guessForm(name) }, opts.marginPct)) / def.factorToBaseUnit : 0
         p = saveProduct(s, ctx, {
-          name, dosage: cellText(v.dosage), form: cellText(v.form) || guessForm(name), categoryId: catByName(cellText(v.category)),
-          salePriceBase: (r.unitPrice ?? 0) / def.factorToBaseUnit, threshold: Math.max(0, parseAmount(v.threshold) || 0) * def.factorToBaseUnit,
+          name, dosage: cellText(v.dosage), form: cellText(v.form) || FORM_LABEL[info.form] || guessForm(name), categoryId: catByName(cellText(v.category)),
+          salePriceBase: saleBase, threshold: Math.max(0, parseAmount(v.threshold) || 0) * def.factorToBaseUnit,
           controlled: false, barcodes: code && !s.products.some((x) => x.barcodes.includes(code)) ? [code] : [], aliases: [], units,
+          unitName: fromName?.unitName, activeIngredient: info.ingredient,
         })
         createdHere.set(sameKey, p)
         res.created++
@@ -523,29 +583,41 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
 
   if (kind === 'invoices') {
     const invs = new Map<string, ImportInvoice>()
-    for (const r of rs) {
+    for (const r of [...rs].sort((a, b) => a.date!.localeCompare(b.date!) || a.line - b.line)) {
       const supplier = cellText(r.v.supplier)
       const number = cellText(r.v.number).replace(/\.0$/, '') || `IMP-${r.date!.replace(/-/g, '')}`
       const k = `${normalize(supplier)}|${number}`
       if (!invs.has(k)) invs.set(k, { supplier, number, date: r.date!, lines: [], declaredTotal: null })
       const inv = invs.get(k)!
       // Remise, TVA et total : valeurs de la facture, répétées sur chaque ligne ou écrites sur une seule
-      const pct = parseAmount(r.v.discountPct), disc = parseAmount(r.v.discountAmount), vat = parseAmount(r.v.vat), tot = parseAmount(r.v.total)
+      const pct = parseAmount(r.v.discountPct) || notePct(r.v.note), disc = parseAmount(r.v.discountAmount), vat = parseAmount(r.v.vat), tot = parseAmount(r.v.total)
       if (pct > 0 && !inv.discountPct) inv.discountPct = pct < 1 ? pct * 100 : pct
       if (disc > 0 && !inv.discountAmount) inv.discountAmount = disc
       if (vat > 0 && !inv.vatPct) inv.vatPct = vat < 1 ? vat * 100 : vat
       if (tot > 0 && !inv.declaredTotal) inv.declaredTotal = tot
-      const p = r.productId ? s.products.find((x) => x.id === r.productId) : undefined
-      // Quantités converties dans l'unité de base du produit (ex. 2 boîtes de 30 → 60 unités)
+      const note = cellText(r.v.note)
+      if (note && !notePct(r.v.note) && !(inv.notes ??= []).includes(note)) inv.notes.push(note)
+      // Quantités converties dans l'unité de base du produit (ex. 2 boîtes de 30 → 60 unités) ;
       // sans unité indiquée, une facture de grossiste compte en boîtes (le plus grand conditionnement)
-      const factor = !p ? 1 : r.unit ? p.units.find((u) => u.unitType === r.unit)?.factorToBaseUnit ?? 1 : Math.max(...p.units.map((u) => u.factorToBaseUnit))
-      invs.get(k)!.lines.push({ name: cellText(r.v.name), qty: r.qty! * factor, unitPrice: Math.round((r.unitPrice! / factor) * 10000) / 10000, productId: r.isNew ? undefined : r.productId, expiryDate: r.expiry, batch: cellText(r.v.batch) || undefined })
+      invs.get(k)!.lines.push({ name: cellText(r.v.name), qty: r.qty!, unitPrice: r.unitPrice!, unit: r.unit ?? 'largest', productId: r.isNew ? undefined : r.productId, expiryDate: r.expiry, batch: cellText(r.v.batch) || undefined })
     }
-    const out = importInvoices(s, ctx, { format: 'pharmaflow-invoices/1', source: 'tableau', invoices: [...invs.values()] }, opts.locationId)
+    const mode: InvoiceImportMode = opts.mode ?? (opts.autoValidate ? 'stock' : 'draft')
+    const before = s.products.length
+    const out = importInvoices(s, ctx, { format: 'pharmaflow-invoices/1', source: 'tableau', invoices: [...invs.values()] }, opts.locationId, { marginPct: opts.marginPct })
     res.created = out.created; res.skipped = out.skipped; res.invoiceIds = out.ids
-    res.detail.push(`${out.created} facture(s) en brouillon${out.products ? `, ${out.products} nouveau(x) produit(s)` : ''}${out.suppliers ? `, ${out.suppliers} nouveau(x) fournisseur(s)` : ''}.`)
+    const priced = s.products.slice(before).filter((p) => p.salePriceBase > 0).length
+    res.detail.push(`${out.created} facture(s)${mode === 'draft' ? ' en brouillon' : ''}${out.products ? `, ${out.products} nouveau(x) produit(s)${priced ? ` (${priced} avec prix de vente = achat + marge)` : ''}` : ''}${out.suppliers ? `, ${out.suppliers} nouveau(x) fournisseur(s)` : ''}.`)
     if (out.skipped) res.detail.push(`${out.skipped} facture(s) déjà présente(s), ignorée(s).`)
-    if (opts.autoValidate) {
+    if (mode === 'history') {
+      let ok = 0, paidTotal = 0
+      const fail: string[] = []
+      for (const id of out.ids) {
+        try { const inv = recordHistoricalInvoice(s, ctx, id, { paid: !!opts.paid }); ok++; if (opts.paid) paidTotal += inv.total } catch (e) { fail.push(`${s.invoices.find((x) => x.id === id)?.invoiceNumber} : ${(e as Error).message}`) }
+      }
+      res.detail.push(`${ok} facture(s) enregistrée(s) pour l'historique, sans entrée en stock${opts.paid ? ` ; marquées payées (${Math.round(paidTotal).toLocaleString('fr-FR')} FC, sans dépense)` : ' ; à crédit (dettes fournisseurs)'}.`)
+      if (fail.length) res.detail.push(`Restées en brouillon : ${fail.join(' ; ')}`)
+    }
+    if (mode === 'stock') {
       let ok = 0
       for (const id of out.ids) {
         const inv = s.invoices.find((x) => x.id === id)!
@@ -612,7 +684,7 @@ export function invoiceChecks(rows: PreviewRow[]): InvoiceCheck[] {
     const k = `${normalize(supplier)}|${number}`
     const c = m.get(k) ?? { key: k, supplier, number, date: r.date ?? '', lines: 0, gross: 0, discount: 0, vatPct: 0, total: 0, declared: 0, diff: 0 }
     c.lines++; c.gross += (r.qty ?? 0) * (r.unitPrice ?? 0)
-    const pct = parseAmount(r.v.discountPct), disc = parseAmount(r.v.discountAmount), vat = parseAmount(r.v.vat), tot = parseAmount(r.v.total)
+    const pct = parseAmount(r.v.discountPct) || notePct(r.v.note), disc = parseAmount(r.v.discountAmount), vat = parseAmount(r.v.vat), tot = parseAmount(r.v.total)
     if (pct > 0 && !c.discount && !(c as InvoiceCheck & { pct?: number }).pct) (c as InvoiceCheck & { pct?: number }).pct = pct < 1 ? pct * 100 : pct
     if (disc > 0 && !c.discount) c.discount = disc
     if (vat > 0 && !c.vatPct) c.vatPct = vat < 1 ? vat * 100 : vat
@@ -654,10 +726,20 @@ export const FORMAT_RULES: Record<TableKind, string[]> = {
     'La TVA est ajoutée au prix d’achat de chaque produit (coût réel).',
     'Dates JJ/MM/AAAA ; péremption JJ/MM/AAAA ou MM/AAAA. Sans péremption, la facture reste en brouillon à compléter.',
     'Une facture déjà enregistrée (même fournisseur et même n°) est ignorée.',
+    'Quantités et prix comptés par boîte, sauf colonne Unité. Le conditionnement écrit dans le nom (« 10*10 CES », « B/20 », « 10 AMP ») crée la boîte, la plaquette et l’unité du nouveau produit.',
+    'Un même produit écrit autrement (« ERYTHROMICIN 250MG 10*10 CES » / « ERYTHROMYCINE 250MG 10X10 CES ») est regroupé, l’autre nom devient un alias ; les cas douteux sont signalés (« C’est le même produit ? »).',
+    'Colonne Note : « Remise 5 % » y est reconnue et appliquée à cette facture. Si Quantité × PU ≠ Montant, le montant fait foi.',
+    'Factures anciennes : choisissez « Historique, sans stock » (prix d’achat et fournisseurs enregistrés, stock inchangé), avec ou sans « Déjà payées ».',
   ],
   expenses: [
     'Une ligne par sortie de caisse. Obligatoire : Date, Montant et Motif (ou Catégorie).',
     `Catégories reconnues : ${EXPENSE_CATEGORIES.join(', ')}. Autre catégorie : « Divers ».`,
     'Les sorties « Achat ville » sont comparées chaque jour aux factures reçues (Achats → Achat ville).',
   ],
+}
+
+/** « Remise globale 5% sur facture » écrit dans une colonne Note → 5. */
+function notePct(v: Cell): number {
+  const m = cellText(v).match(/(?:remise|escompte|ristourne)[^0-9]{0,25}(\d+(?:[.,]\d+)?)\s*%/i)
+  return m ? Number(m[1].replace(',', '.')) : 0
 }
