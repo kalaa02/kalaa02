@@ -1,5 +1,7 @@
 import { productFormStyle } from './productDraft'
 import { useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { TextSizeControl } from '../app/textSize'
 import { Database, Download, KeyRound, RefreshCw, FileSpreadsheet, Pencil, Plus, Power, Rocket, Settings, ShieldCheck, Upload, Users } from 'lucide-react'
 import { Avatar, Badge, Button, Card, CardHeader, Confirm, Field, Input, Modal, PageHeader, Select, Table, Tabs, cx } from '../components/ui'
 import { act, getState, replaceState, setPassword, startRealData, toast, useStore } from '../data/store'
@@ -15,12 +17,16 @@ import { useAuditList } from './Misc'
 import { CloudSync } from './CloudSync'
 
 export function Admin() {
-  const [tab, setTab] = useState<'users' | 'cloud' | 'settings' | 'audit' | 'backup'>('users')
+  type T = 'users' | 'team' | 'cloud' | 'settings' | 'audit' | 'backup'
+  const [params, setParams] = useSearchParams()
+  const tab = (params.get('onglet') as T | null) ?? 'users'
+  const setTab = (v: T) => setParams(v === 'users' ? {} : { onglet: v }, { replace: true })
   return (
     <div>
       <PageHeader title="Administration" subtitle="Utilisateurs, paramètres, audit et sauvegarde" icon={Settings} />
-      <div className="mb-6"><Tabs value={tab} onChange={setTab} items={[{ value: 'users', label: 'Utilisateurs' }, { value: 'cloud', label: 'En ligne' }, { value: 'settings', label: 'Paramètres' }, { value: 'audit', label: "Journal d'audit" }, { value: 'backup', label: 'Sauvegarde' }]} /></div>
+      <div className="mb-6"><Tabs value={tab} onChange={setTab} items={[{ value: 'users', label: 'Utilisateurs' }, { value: 'team', label: 'Équipe & réglages' }, { value: 'cloud', label: 'En ligne' }, { value: 'settings', label: 'Paramètres' }, { value: 'audit', label: "Journal d'audit" }, { value: 'backup', label: 'Sauvegarde' }]} /></div>
       {tab === 'users' && <UsersTab />}
+      {tab === 'team' && <TeamTab />}
       {tab === 'cloud' && <CloudSync />}
       {tab === 'settings' && <SettingsTab />}
       {tab === 'audit' && <AuditTab />}
@@ -63,6 +69,53 @@ const DURATIONS: { value: string; label: string; until: () => string | undefined
   { value: '4h', label: 'Pendant 4 heures', until: () => new Date(Date.now() + 4 * 3600e3).toISOString() },
   { value: 'day', label: 'Jusqu’à ce soir minuit', until: () => { const d = new Date(); d.setHours(23, 59, 59, 0); return d.toISOString() } },
 ]
+
+/** Équipe & réglages : fiche d'ajout de produit de chaque membre, présence, affichage et mise à jour, au même endroit. */
+function TeamTab() {
+  const users = useStore((x) => x.users)
+  const setForm = (u: User, v: string) => act((d, c) => saveUser(d, c, { displayName: u.displayName, email: u.email, role: u.role, productForm: (v || undefined) as User['productForm'] }, u.id), { success: 'Fiche d’ajout mise à jour.' })
+  return (
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+      <Card className="min-w-0 lg:col-span-2">
+        <CardHeader title="Fiche d'ajout de produit" subtitle="Choisissez pour chaque membre la fiche qu'il voit quand il ajoute ou modifie un produit." icon={Users} />
+        <div className="divide-y divide-slate-100 px-5 pb-4">
+          {users.filter((u) => u.active).map((u) => (
+            <div key={u.id} className="flex flex-wrap items-center gap-3 py-3">
+              <Avatar name={u.displayName} />
+              <div className="min-w-40 flex-1">
+                <p className="font-medium text-navy">{u.displayName}</p>
+                <p className="text-xs text-slate-500">{u.role === 'manager' ? 'Responsable' : 'Opérateur'} · actuellement : {productFormStyle(u) === 'classic' ? 'ancienne fiche' : 'nouvelle fiche'}</p>
+              </div>
+              <Select value={u.productForm ?? ''} onChange={(e) => setForm(u, e.target.value)} className="!w-full sm:!w-72 text-sm" aria-label={`Fiche d'ajout de ${u.displayName}`}>
+                <option value="">Selon le rôle ({u.role === 'manager' ? 'ancienne' : 'nouvelle'})</option>
+                <option value="classic">Ancienne fiche (en blocs)</option>
+                <option value="steps">Nouvelle fiche (champs numérotés)</option>
+              </Select>
+            </div>
+          ))}
+          <p className="pt-3 text-xs text-slate-400">Par défaut : le Responsable a l'ancienne fiche, l'Opérateur la nouvelle. Les deux enregistrent les mêmes informations.</p>
+        </div>
+      </Card>
+      <div className="min-w-0 space-y-6">
+        <Card className="p-6">
+          <h3 className="font-semibold text-navy">Taille du texte</h3>
+          <p className="mt-1 text-sm text-slate-500">Réglée sur cet appareil seulement.</p>
+          <TextSizeControl className="mt-3" />
+        </Card>
+        <Card className="p-6">
+          <h3 className="flex items-center gap-2 font-semibold text-navy"><RefreshCw className="size-4" /> Mise à jour</h3>
+          <p className="mt-1 text-sm text-slate-500">Version installée : <b>{__APP_VERSION__}</b>. Vos données ne sont pas touchées.</p>
+          <Button className="mt-4 w-full" variant="secondary" icon={RefreshCw} onClick={checkUpdate}>Rechercher une mise à jour</Button>
+        </Card>
+        <Card className="p-6">
+          <h3 className="font-semibold text-navy">Présence</h3>
+          <p className="mt-1 text-sm text-slate-500">Arrivées et départs de l'équipe.</p>
+          <Link to="/presence" className="mt-3 inline-block text-sm font-medium text-primary underline">Ouvrir la présence</Link>
+        </Card>
+      </div>
+    </div>
+  )
+}
 
 /** Droits temporaires : le Responsable active ou retire des droits pour un opérateur. */
 function GrantsCard() {
