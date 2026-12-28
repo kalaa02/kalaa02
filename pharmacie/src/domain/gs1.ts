@@ -24,6 +24,10 @@ export function gs1Date(v: string): string | undefined {
 export function parseGs1(input: string): Gs1 | null {
   let s = input.trim().replace(/^\][A-Za-z]\d/, '') // identifiant de symbologie (]d2, ]C1, ]Q3)
   const out: Gs1 = { raw: input.trim() }
+  // QR « GS1 Digital Link » : https://…/01/03400930000120/10/ABC/21/X?17=270331
+  if (/^https?:\/\//i.test(s)) return parseDigitalLink(s, out)
+  // QR en texte : « GTIN: … LOT: … EXP: 03/2027 »
+  if (/\b(GTIN|EAN|LOT|BATCH|EXP|PER)\b/i.test(s) && /[\s:;|,]/.test(s)) return parseQrText(s, out)
   // Forme lisible : (01)03400930000120(17)270331(10)ABC
   if (/^\(\d{2,4}\)/.test(s)) {
     for (const m of s.matchAll(/\((\d{2,4})\)([^(]*)/g)) set(out, m[1], m[2].trim())
@@ -55,6 +59,30 @@ export function parseGs1(input: string): Gs1 | null {
     }
     if (s[i] === GS) i++
   }
+  return out.gtin || out.expiry ? out : null
+}
+
+/** Lien GS1 Digital Link (QR des nouvelles boîtes) : paires « /AI/valeur » dans le chemin, et ?17=AAMMJJ. */
+function parseDigitalLink(url: string, out: Gs1): Gs1 | null {
+  let u: URL
+  try { u = new URL(url) } catch { return null }
+  const parts = u.pathname.split('/').filter(Boolean).map((x) => decodeURIComponent(x))
+  const at = parts.findIndex((x, i) => (x === '01' || x === '02') && /^\d{8,14}$/.test(parts[i + 1] ?? ''))
+  if (at < 0) return null
+  for (let i = at; i + 1 < parts.length; i += 2) set(out, parts[i], parts[i + 1])
+  out.gtin = out.gtin!.padStart(14, '0')
+  u.searchParams.forEach((v, k) => { if (/^\d{2,4}$/.test(k)) set(out, k, v) })
+  return out
+}
+
+/** QR texte libre avec étiquettes (GTIN/EAN, LOT/BATCH, EXP/PER). Renvoie null si rien d'utile. */
+function parseQrText(s: string, out: Gs1): Gs1 | null {
+  const gtin = s.match(/\b(?:GTIN|EAN|PC)\s*[:=#]?\s*(\d{8,14})\b/i)?.[1]
+  const batch = s.match(/\b(?:LOT|BATCH|BN)\s*(?:N[O°.]?)?\s*[:=#]?\s*([A-Z0-9-]{3,20})\b/i)?.[1]
+  const exp = s.match(/\b(?:EXP(?:IRY)?|PER(?:EMPTION)?)\b[^\n]{0,20}/i)?.[0]
+  if (gtin) out.gtin = gtin.padStart(14, '0')
+  if (batch) out.batch = batch
+  if (exp) out.expiry = parseExpiryText(exp)
   return out.gtin || out.expiry ? out : null
 }
 
@@ -110,4 +138,12 @@ export function parseExpiryText(text: string): string | undefined {
     if (m && MONTHS[m[1]]) return end(Number(m[2]), MONTHS[m[1]])
   }
   return undefined
+}
+
+/** Clé de contrôle des codes EAN-8 / EAN-13 / UPC-A / GTIN-14 : écarte une lecture erronée de la caméra. */
+export function validGtin(code: string): boolean {
+  if (!/^(\d{8}|\d{12,14})$/.test(code)) return true // autre format : pas de clé connue
+  const d = code.split('').map(Number), check = d.pop()!
+  const sum = d.reverse().reduce((a, x, i) => a + x * (i % 2 === 0 ? 3 : 1), 0)
+  return (10 - (sum % 10)) % 10 === check
 }

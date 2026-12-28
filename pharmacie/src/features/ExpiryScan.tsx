@@ -5,7 +5,7 @@ import { CameraScanner } from '../components/CameraScanner'
 import { act, getState, toast, useStore } from '../data/store'
 import { addBarcode, applyExpiryScan, type ExpiryScanResult } from '../data/services'
 import { productLabel, useCan } from '../data/selectors'
-import { describeQty, unitWord, maxExpiryISO } from '../domain/rules'
+import { describeQty, unitWord, maxExpiryISO, todayISO } from '../domain/rules'
 import { dateFr } from '../domain/format'
 import { findByCode, parseExpiryText, parseGs1, productCode } from '../domain/gs1'
 import type { Product, UnitType } from '../domain/types'
@@ -160,7 +160,7 @@ export function ExpiryScan({ onClose }: { onClose: () => void }) {
                 <div className="mt-2 space-y-2">
                   {rows.map((r) => (
                     <div key={r.id} className="flex flex-wrap items-center gap-2">
-                      <Input type="date" max={maxExpiryISO()} value={r.expiryDate} onChange={(e) => upRow(r.id, { expiryDate: e.target.value })} className={cx('!w-40', !r.expiryDate && 'ring-red-300')} aria-label={`Péremption ${productLabel(p)}`} />
+                      <Input type="date" min={todayISO()} max={maxExpiryISO()} value={r.expiryDate} onChange={(e) => upRow(r.id, { expiryDate: e.target.value })} className={cx('!w-40', !r.expiryDate && 'ring-red-300')} aria-label={`Péremption ${productLabel(p)}`} />
                       {!r.expiryDate && (
                         <label className="inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-medium ring-1 ring-slate-200 cursor-pointer hover:bg-slate-50">
                           <ImageUp className="size-4" /> {ocrRow === r.id ? 'Lecture…' : 'Photo de la date'}

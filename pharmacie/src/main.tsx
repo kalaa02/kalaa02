@@ -3,9 +3,10 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App'
 import { getState } from './data/store'
-import { applyTextSize } from './app/textSize'
+import { applyTextSize, watchScreenSize } from './app/textSize'
 
 applyTextSize()
+watchScreenSize()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

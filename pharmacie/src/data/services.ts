@@ -4,7 +4,7 @@ import type {
   AppNotification, AppState, Category, Invoice, InvoiceLine, InventorySession, Lot, MovementType, PackagingPreset, Product, ProductUnit, Role, Sale, SaleItem,
   StockMovement, Supplier, UnitType, User,
 } from '../domain/types'
-import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, expiryTooFar, normalize, sellableQty, similarity, toBase, todayISO, unitPrice, unitWord, linePrice, SUPPLIER_PAYMENT_CATEGORY, CITY_PURCHASE_CATEGORY, CITY_PURCHASE_METHOD } from '../domain/rules'
+import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpired, expiryError, expiryTooFar, normalize, sellableQty, similarity, toBase, todayISO, unitPrice, unitWord, linePrice, SUPPLIER_PAYMENT_CATEGORY, CITY_PURCHASE_CATEGORY, CITY_PURCHASE_METHOD } from '../domain/rules'
 import { uid } from '../domain/format'
 import { codeKey, findByCode, productCode } from '../domain/gs1'
 import { priceWithMargin } from '../domain/productMatch'
@@ -207,7 +207,7 @@ export function addOpeningStock(s: AppState, ctx: Ctx, a: { productId: string; q
   if (!(fresh && can(s, ctx.actor, 'catalog.edit'))) authorize(s, ctx, 'stock.adjust')
   if (!(a.quantityBase > 0) || !Number.isInteger(a.quantityBase)) throw new DomainError('VALIDATION_ERROR', 'Quantité de stock invalide.')
   if (!/^\d{4}-\d{2}-\d{2}$/.test(a.expiryDate)) throw new DomainError('VALIDATION_ERROR', 'La date de péremption est obligatoire pour entrer du stock.')
-  { const far = expiryTooFar(a.expiryDate); if (far) throw new DomainError('VALIDATION_ERROR', far) }
+  { const far = expiryError(a.expiryDate, todayISO(new Date(ctx.now))); if (far) throw new DomainError('VALIDATION_ERROR', far) }
   if (!(a.purchasePriceBase >= 0)) throw new DomainError('VALIDATION_ERROR', "Prix d'achat invalide.")
   const lot = { id: uid('lot_'), productId: p.id, batchNumber: a.batchNumber, expiryDate: a.expiryDate, purchasePriceBase: a.purchasePriceBase, status: 'active' as const, createdAt: ctx.now }
   s.lots.push(lot)
@@ -705,7 +705,7 @@ export function validateInvoice(s: AppState, ctx: Ctx, id: string): Invoice {
     if (!l.productId) throw new DomainError('VALIDATION_ERROR', `Ligne « ${l.rawName ?? '?'} » : produit non associé.`)
     if (!(l.quantityBase > 0) || !(l.purchasePriceBase >= 0)) throw new DomainError('VALIDATION_ERROR', 'Quantités et coûts doivent être positifs.')
     if (!l.expiryDate) throw new DomainError('VALIDATION_ERROR', 'Chaque ligne doit avoir une date de péremption.')
-    { const far = expiryTooFar(l.expiryDate); if (far) throw new DomainError('VALIDATION_ERROR', far) }
+    { const far = expiryError(l.expiryDate, todayISO(new Date(ctx.now))); if (far) throw new DomainError('VALIDATION_ERROR', far) }
   }
   const dup = s.invoices.find((x) => x.id !== id && x.status === 'validated' && x.supplierId === inv.supplierId && x.invoiceNumber.trim() === inv.invoiceNumber.trim())
   if (dup) throw new DomainError('DUPLICATE_SUSPECTED', 'Une facture validée porte déjà ce numéro pour ce fournisseur.')
@@ -753,7 +753,7 @@ export function editValidatedInvoice(s: AppState, ctx: Ctx, id: string, d: Invoi
     if (!l.productId || !s.products.some((p) => p.id === l.productId)) throw new DomainError('VALIDATION_ERROR', `Ligne « ${l.rawName ?? '?'} » : produit non associé.`)
     if (!(l.quantityBase > 0) || !Number.isInteger(l.quantityBase) || !(l.purchasePriceBase >= 0)) throw new DomainError('VALIDATION_ERROR', 'Quantités et coûts doivent être positifs.')
     if (!/^\d{4}-\d{2}-\d{2}$/.test(l.expiryDate)) throw new DomainError('VALIDATION_ERROR', 'Chaque ligne doit avoir une date de péremption.')
-    { const far = expiryTooFar(l.expiryDate); if (far) throw new DomainError('VALIDATION_ERROR', far) }
+    { const same = inv.lines.some((o) => o.productId === l.productId && o.expiryDate === l.expiryDate); const bad = same ? expiryTooFar(l.expiryDate) : expiryError(l.expiryDate, todayISO(new Date(ctx.now))); if (bad) throw new DomainError('VALIDATION_ERROR', bad) }
   }
   const dup = s.invoices.find((x) => x.id !== id && x.status === 'validated' && x.supplierId === d.supplierId && x.invoiceNumber.trim() === d.invoiceNumber.trim())
   if (dup) throw new DomainError('DUPLICATE_SUSPECTED', 'Une autre facture validée porte déjà ce numéro pour ce fournisseur.')
@@ -821,7 +821,7 @@ export function updateLotInfo(s: AppState, ctx: Ctx, lotId: string, a: { expiryD
   const lot = s.lots.find((l) => l.id === lotId)
   if (!lot) throw new DomainError('NOT_FOUND', 'Lot introuvable.')
   if (!/^\d{4}-\d{2}-\d{2}$/.test(a.expiryDate)) throw new DomainError('VALIDATION_ERROR', 'Date de péremption invalide.')
-  { const far = expiryTooFar(a.expiryDate); if (far) throw new DomainError('VALIDATION_ERROR', far) }
+  { const bad = a.expiryDate === lot.expiryDate ? '' : expiryError(a.expiryDate, todayISO(new Date(ctx.now))); if (bad) throw new DomainError('VALIDATION_ERROR', bad) }
   const before = { expiryDate: lot.expiryDate, batchNumber: lot.batchNumber }
   lot.expiryDate = a.expiryDate
   if (a.batchNumber !== undefined) lot.batchNumber = a.batchNumber.trim() || undefined
@@ -842,7 +842,7 @@ export function splitLot(s: AppState, ctx: Ctx, a: { lotId: string; locationId: 
   const lot = s.lots.find((l) => l.id === a.lotId)
   if (!lot || lot.status !== 'active') throw new DomainError('NOT_FOUND', 'Lot introuvable.')
   if (!/^\d{4}-\d{2}-\d{2}$/.test(a.expiryDate)) throw new DomainError('VALIDATION_ERROR', 'Date de péremption invalide.')
-  { const far = expiryTooFar(a.expiryDate); if (far) throw new DomainError('VALIDATION_ERROR', far) }
+  { const far = expiryError(a.expiryDate, todayISO(new Date(ctx.now))); if (far) throw new DomainError('VALIDATION_ERROR', far) }
   const bal = s.balances.find((b) => b.lotId === lot.id && b.locationId === a.locationId)?.quantityBase ?? 0
   if (!(a.quantityBase > 0) || !Number.isInteger(a.quantityBase)) throw new DomainError('VALIDATION_ERROR', 'Quantité invalide.')
   if (a.quantityBase > bal) throw new DomainError('STOCK_INSUFFICIENT', `Ce lot n'a que ${bal} u. à cet emplacement.`)
@@ -877,7 +877,7 @@ export function applyExpiryScan(s: AppState, ctx: Ctx, a: { productId: string; l
   const merged = new Map<string, ExpiryScanEntry>()
   for (const e of a.entries) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(e.expiryDate)) throw new DomainError('VALIDATION_ERROR', 'Date de péremption invalide.')
-    { const far = expiryTooFar(e.expiryDate); if (far) throw new DomainError('VALIDATION_ERROR', far) }
+    { const far = expiryError(e.expiryDate, todayISO(new Date(ctx.now))); if (far) throw new DomainError('VALIDATION_ERROR', far) }
     if (!(e.quantityBase > 0) || !Number.isInteger(e.quantityBase)) continue
     const batch = e.batchNumber?.trim() || undefined
     const k = e.expiryDate + '|' + (batch ?? '')
@@ -1499,7 +1499,7 @@ export function recordStockCount(s: AppState, ctx: Ctx, a: { productId: string; 
   for (const e of a.entries) {
     if (!(e.quantityBase > 0) || !Number.isInteger(e.quantityBase)) throw new DomainError('VALIDATION_ERROR', `${p.name} : quantité comptée invalide.`)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(e.expiryDate)) throw new DomainError('VALIDATION_ERROR', `${p.name} : date de péremption obligatoire pour chaque quantité.`)
-    { const far = expiryTooFar(e.expiryDate); if (far) throw new DomainError('VALIDATION_ERROR', far) }
+    { const far = expiryError(e.expiryDate, todayISO(new Date(ctx.now))); if (far) throw new DomainError('VALIDATION_ERROR', far) }
   }
   const current = sellableQty(p.id, s.balances, s.lots, a.locationId)
   const fresh = !s.movements.some((m) => m.productId === p.id)

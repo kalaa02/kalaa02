@@ -2,7 +2,7 @@
 // est vérifiée et corrigée par l'utilisateur avant d'être ajoutée aux ventes du jour du cahier.
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { AlertTriangle, Camera, Check, FolderOpen, Keyboard, Loader2, NotebookPen, Plus, ScanText, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Camera, Check, FolderOpen, Keyboard, Loader2, NotebookPen, Plus, ScanText, Trash2 } from 'lucide-react'
 import { Badge, Button, Card, CardHeader, Empty, Field, Input, PageHeader, Progress, Select, Textarea, cx } from '../components/ui'
 import { act, useStore } from '../data/store'
 import { createJournalSale, previewSale } from '../data/services'
@@ -109,6 +109,7 @@ export function Journal() {
   const btn = 'flex flex-col items-center justify-center gap-1.5 rounded-2xl ring-1 ring-slate-200 bg-white p-4 text-center cursor-pointer hover:ring-primary hover:bg-primary-50/40 transition text-sm font-medium text-slate-700'
   return (
     <div>
+      <Link to="/ventes" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-primary mb-4"><ArrowLeft className="size-4" /> Historique des ventes</Link>
       <PageHeader title="Cahier de caisse" subtitle="Ajoutez aux ventes ce qui a été vendu sans le téléphone, à partir d'une photo du cahier" icon={NotebookPen} />
 
       {done && (

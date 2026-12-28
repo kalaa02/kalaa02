@@ -7,12 +7,13 @@ import { SupplierModal } from './SupplierModal'
 import { Button, Field, Input, Modal, Select, cx } from '../components/ui'
 import { CameraScanner } from '../components/CameraScanner'
 import { PhotoCapture } from '../components/PhotoCapture'
+import { BoxReader } from './BoxReader'
 import {  guessSpecialty } from '../domain/molecule'
 import { LotInfoModal } from './LotModals'
 import { productLabel, useMe } from '../data/selectors'
 import { ProductFormClassic } from './ProductFormClassic'
 import { productFormStyle } from './productDraft'
-import {  describeQty, suggestUnitName, unitTitle, unitWord, maxExpiryISO, expiryTooFar } from '../domain/rules'
+import {  describeQty, suggestUnitName, unitTitle, unitWord, maxExpiryISO, todayISO, expiryError } from '../domain/rules'
 import { dateFr, money } from '../domain/format'
 import type {  UnitType } from '../domain/types'
 import { CatalogSettings, packDescription } from './CatalogSettings'
@@ -40,7 +41,7 @@ const PlusBtn = ({ onClick, label }: { onClick: () => void; label: string }) => 
 const N = ({ n, t, req, extra }: { n: number; t: string; req?: boolean; extra?: ReactNode }) => <span>{n}. {t}{req && <span className="text-danger"> *</span>}{extra && <span className="font-normal text-slate-400"> {extra}</span>}</span>
 
 function ProductFormSteps(props: ProductFormProps) {
-  const { ack, activeLocs, boxScan, camera, can, canFix, canStock, catAuto, cats, close, counts, currentAt, def, disc, discError, dups, editLots, emptyRow, expiredQty, f, factor, fix, fixError, fixInfo, fixU, forms, guess, hasValidLot, invalid, lotDateError, lotDates, manage, more, newCat, newForm, newSup, nm, onClose, onPhoto, onRead, onScanned, pk, presets, price, product, reading, rises, s, salePriceBase, save, savedList, scan, setAck, setBoxScan, setCamera, setCatAuto, setCatTouched, setCount, setCounts, setDefUnit, setDisc, setFix, setFixInfo, setFixUnit, setLotDates, setManage, setMore, setNewCat, setNewForm, setNewSup, setPk, setPrice, setRow, setScan, setSplitLotId, setStock, splitLotId, stock, stockQty, stockRows, stockUnit, targets, today, twins, units, up } = useProductFormModel(props, { priceFollowsSaleUnit: true })
+  const { applyReading, ack, activeLocs, boxScan, camera, can, canFix, canStock, catAuto, cats, close, counts, currentAt, def, disc, discError, dups, editLots, emptyRow, expiredQty, f, factor, fix, fixError, fixInfo, fixU, forms, guess, hasValidLot, invalid, lotDateError, lotDates, manage, more, newCat, newForm, newSup, nm, onClose, onPhoto, onScanned, pk, presets, price, product, rises, s, salePriceBase, save, savedList, scan, setAck, setBoxScan, setCamera, setCatAuto, setCatTouched, setCount, setCounts, setDefUnit, setDisc, setFix, setFixInfo, setFixUnit, setLotDates, setManage, setMore, setNewCat, setNewForm, setNewSup, setPk, setPrice, setRow, setScan, setSplitLotId, setStock, splitLotId, stock, stockQty, stockRows, stockUnit, targets, twins, units, up } = useProductFormModel(props, { priceFollowsSaleUnit: true })
   const stockNo = canStock ? 10 : 0
   const photoNo = canStock ? 14 : 10
   const costHint = (x: { cost: string }) => {
@@ -61,7 +62,7 @@ function ProductFormSteps(props: ProductFormProps) {
       </div>}>
       <div className="mx-auto max-w-xl space-y-4">
         <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant="secondary" icon={ScanText} disabled={!!reading} onClick={() => setCamera('read')} title="Photo de la boîte : remplit le nom, le dosage, la péremption et le lot">{reading ?? 'Lire la boîte'}</Button>
+          <Button type="button" size="sm" variant="secondary" icon={ScanText} onClick={() => setCamera('read')} title="Photos des faces de la boîte : remplit le nom, le dosage, le principe actif, la forme, le code-barres, la péremption et le lot">Lire la boîte</Button>
           {canStock && <Button type="button" size="sm" variant="secondary" icon={Camera} onClick={() => setBoxScan(true)} title="Code carré DataMatrix : péremption et lot remplis seuls">Scanner les boîtes</Button>}
         </div>
 
@@ -189,7 +190,7 @@ function ProductFormSteps(props: ProductFormProps) {
               </div>
               {s.locations.filter((l) => l.active).length > 1 && <Select value={stock.locationId} onChange={(e) => setStock({ ...stock, locationId: e.target.value })} className="mt-2" aria-label="Emplacement">{s.locations.filter((l) => l.active).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</Select>}
             </Field>}
-            <Field label={i === 0 ? <N n={stockNo + 2} t="Péremption" req={int(x.qty) > 0} /> : 'Péremption'} error={x.qty && int(x.qty) > 0 && !x.expiry ? 'Obligatoire quand il y a du stock' : expiryTooFar(x.expiry) || undefined}>
+            <Field label={i === 0 ? <N n={stockNo + 2} t="Péremption" req={int(x.qty) > 0} /> : 'Péremption'} error={x.qty && int(x.qty) > 0 && !x.expiry ? 'Obligatoire quand il y a du stock' : expiryError(x.expiry) || undefined}>
               <ExpiryInput value={x.expiry} onChange={(iso) => setRow(i, { expiry: iso })} label={`Péremption ${i + 1}`} />
               {x.batch && <span className="mt-1 block text-xs text-slate-500">Lot {x.batch}{x.expiry && x.expiry.slice(8) !== new Date(Date.UTC(+x.expiry.slice(0, 4), +x.expiry.slice(5, 7), 0)).toISOString().slice(8, 10) ? ` · ${dateFr(x.expiry)}` : ''}</span>}
             </Field>
@@ -210,8 +211,9 @@ function ProductFormSteps(props: ProductFormProps) {
             <Button type="button" variant="secondary" icon={ImagePlus} onClick={() => setCamera('photo')}>{f.photo ? 'Changer la photo' : 'Prendre une photo'}</Button>
           </div>
         </Field>
-        <PhotoCapture open={camera !== null} onClose={() => setCamera(null)} title={camera === 'read' ? 'Lire la boîte' : 'Photo du produit'}
-          hint={camera === 'read' ? 'Face de la boîte avec le nom bien visible, de près, bonne lumière.' : undefined} onPhoto={(b) => { if (camera === 'read') void onRead(b); else void onPhoto(b) }} />
+        <PhotoCapture open={camera === 'photo'} onClose={() => setCamera(null)} title="Photo du produit" onPhoto={(b) => void onPhoto(b)} />
+          <BoxReader open={camera === 'read'} onClose={() => setCamera(null)} onApply={(r, k, b) => void applyReading(r, k, b)} forms={forms} withStock={canStock} withPack={!product}
+            filled={{ name: !!f.name.trim(), dosage: !!f.dosage.trim(), ingredient: !!f.activeIngredient.trim(), barcode: !!f.barcodes[0]?.trim(), expiry: !!stock.rows[0]?.expiry, batch: !!stock.rows[0]?.batch }} />
 
         {product && editLots.length > 0 && can('lot.edit') && (
           <div className="rounded-2xl bg-slate-50 ring-1 ring-slate-200 p-4">
@@ -221,7 +223,7 @@ function ProductFormSteps(props: ProductFormProps) {
               {editLots.map(({ l, qty }) => (
                 <div key={l.id} className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="w-40 text-slate-600">{describeQty(product, qty)}{l.batchNumber && <span className="block text-xs text-slate-400">lot {l.batchNumber}</span>}</span>
-                  <Input type="date" max={maxExpiryISO()} value={lotDates[l.id] ?? l.expiryDate} onChange={(e) => setLotDates({ ...lotDates, [l.id]: e.target.value })} className="!w-44" aria-label={`Péremption du lot ${l.batchNumber ?? ''}`} />
+                  <Input type="date" min={todayISO()} max={maxExpiryISO()} value={lotDates[l.id] ?? l.expiryDate} onChange={(e) => setLotDates({ ...lotDates, [l.id]: e.target.value })} className="!w-44" aria-label={`Péremption du lot ${l.batchNumber ?? ''}`} />
                   <Button type="button" size="sm" variant="ghost" onClick={() => setSplitLotId(l.id)}>Une partie a une autre date</Button>
                 </div>
               ))}
@@ -251,7 +253,7 @@ function ProductFormSteps(props: ProductFormProps) {
               })}
             </div>
             <div className="mt-3 grid sm:grid-cols-2 gap-3">
-              {rises && <Field label={hasValidLot ? 'Péremption (si nouveau lot)' : 'Péremption du stock ajouté'} error={fixError || undefined}><Input type="date" max={maxExpiryISO()} value={fixInfo.expiry} min={today} onChange={(e) => setFixInfo({ ...fixInfo, expiry: e.target.value })} /></Field>}
+              {rises && <Field label={hasValidLot ? 'Péremption (si nouveau lot)' : 'Péremption du stock ajouté'} error={fixError || undefined}><Input type="date" min={todayISO()} max={maxExpiryISO()} value={fixInfo.expiry} onChange={(e) => setFixInfo({ ...fixInfo, expiry: e.target.value })} /></Field>}
               {targets.length > 0 && <Field label="Motif" className={rises ? '' : 'sm:col-span-2'}><Input value={fixInfo.reason} onChange={(e) => setFixInfo({ ...fixInfo, reason: e.target.value })} placeholder="Ex. : comptage du rayon" /></Field>}
             </div>
             <p className="mt-2 text-xs text-slate-500">

@@ -1,7 +1,8 @@
+import { GuidedCount } from './GuidedCount'
 import { findByCode, parseGs1 } from '../domain/gs1'
 import { useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, ClipboardCheck, ClipboardList, EyeOff, Lock, Plus, ScanBarcode, CheckCircle2, Trash2 } from 'lucide-react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, ClipboardCheck, EyeOff, Lock, Plus, ScanBarcode, CheckCircle2, Trash2 } from 'lucide-react'
 import { Badge, Button, Card, Confirm, Empty, Field, Input, Modal, PageHeader, Progress, Select, Table, Tabs, cx } from '../components/ui'
 import { act, toast, useStore } from '../data/store'
 import { closeInventory, countInventory, deleteInventory, startInventory } from '../data/services'
@@ -10,7 +11,21 @@ import { describeQty, normalize } from '../domain/rules'
 import { dateFr, dateTimeFr } from '../domain/format'
 import type { InventorySession } from '../domain/types'
 
+/** Inventaires : comptage guidé produit par produit, ou sessions par emplacement / catégorie, sur une seule page. */
 export function Inventories() {
+  const [params, setParams] = useSearchParams()
+  const mode = params.get('mode') === 'sessions' ? 'sessions' : 'guide'
+  const open = useStore((x) => x.inventories.filter((i) => !i.deletedAt && i.status !== 'closed').length)
+  return (
+    <div>
+      <div className="mb-4"><Tabs value={mode} onChange={(v) => setParams(v === 'guide' ? {} : { mode: v }, { replace: true })}
+        items={[{ value: 'guide', label: 'Produit par produit' }, { value: 'sessions', label: 'Par session', ...(open ? { count: open } : {}) }]} /></div>
+      {mode === 'guide' ? <GuidedCount embedded /> : <InventorySessions />}
+    </div>
+  )
+}
+
+function InventorySessions() {
   const s = useStore((x) => x)
   const nav = useNavigate()
   const [open, setOpen] = useState(false)
@@ -19,7 +34,7 @@ export function Inventories() {
   const list = s.inventories.filter((x) => !x.deletedAt)
   return (
     <div>
-      <PageHeader title="Inventaires" subtitle="Comptage manuel ou par scan · écarts justifiés avant clôture" icon={ClipboardCheck} actions={<><Link to="/inventaires/guide"><Button variant="secondary" icon={ClipboardList}>Inventaire guidé (tout le catalogue)</Button></Link><Button icon={Plus} onClick={() => setOpen(true)}>Nouvel inventaire</Button></>} />
+      <PageHeader title="Inventaires" subtitle="Comptage manuel ou par scan · écarts justifiés avant clôture" icon={ClipboardCheck} actions={<><Button icon={Plus} onClick={() => setOpen(true)}>Nouvel inventaire</Button></>} />
       {list.length === 0 ? <Card><Empty icon={ClipboardCheck} title="Aucun inventaire" text="Lancez une session par emplacement, catégorie ou sur tout le stock." action={<Button icon={Plus} onClick={() => setOpen(true)}>Démarrer</Button>} /></Card> : (
         <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
           {list.map((inv) => {
@@ -105,7 +120,7 @@ export function InventorySessionPage() {
 
   return (
     <div>
-      <Link to="/inventaires" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-primary mb-4"><ArrowLeft className="size-4" /> Inventaires</Link>
+      <Link to="/inventaires?mode=sessions" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-primary mb-4"><ArrowLeft className="size-4" /> Inventaires</Link>
       <PageHeader title={inv.name} subtitle={closed ? `Clôturé le ${dateTimeFr(inv.closedAt!)} par ${s.users.find((u) => u.id === inv.closedBy)?.displayName}` : `${done}/${inv.items.length} lignes comptées${inv.blind ? ' · comptage aveugle' : ''}`} icon={ClipboardCheck}
         actions={!closed && can('inventory.close') ? <Button icon={Lock} onClick={() => setConfirm(true)} disabled={done < inv.items.length}>Clôturer l'inventaire</Button> : undefined} />
       <Card>

@@ -89,3 +89,18 @@ describe('facture de grossiste (en-tête au-dessus du tableau)', () => {
     expect(inv).toMatchObject({ status: 'draft', invoiceNumber: '26111046164', invoiceDate: '2026-12-20', declaredTotal: 9000, total: 9000 })
   })
 })
+
+describe('lecture de plusieurs faces de la boîte', () => {
+  it('nom de la face principale, composition du côté, date et lot du code carré', async () => {
+    const { mergeBoxReadings } = await import('../domain/productAssist')
+    const faces = [
+      { text: 'DOLIPRANE\n500 mg\n16 comprimés', title: 'DOLIPRANE', h: 80 },
+      { text: 'Composition : Paracétamol 500 mg\nExcipients : amidon\nBoîte de 2 x 8', title: 'Excipients amidon', h: 12 },
+      { text: 'LOT AB123\nEXP 05/2029', title: 'LOT', h: 10 },
+    ]
+    const r = mergeBoxReadings(faces, ['3400930000120', '010340093000012017290430' + '10K77'], ['Comprimé', 'Gélule', 'Sirop'])
+    expect(r).toMatchObject({ name: 'DOLIPRANE', dosage: '500 mg', ingredient: 'Paracétamol', form: 'Comprimé', barcode: '3400930000120', expiry: '2029-04-30', batch: 'K77', pack: { blisters: 2, perBlister: 8 } })
+    const t = mergeBoxReadings(faces.slice(0, 1).concat(faces[2]), [], [])
+    expect(t).toMatchObject({ expiry: '2029-05-31', batch: 'AB123', pack: { perBox: 16 } })
+  })
+})

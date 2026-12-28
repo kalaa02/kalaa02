@@ -11,13 +11,11 @@ import { Products } from './features/Products'
 // Pages chargées à la demande : démarrage plus rapide. Elles sont toutes préchargées juste après
 // l'ouverture (temps libre), pour rester disponibles hors connexion.
 const PAGES = {
-  Molecules: () => import('./features/Molecules').then((m) => ({ default: m.Molecules })),
+  Thresholds: () => import('./features/Thresholds').then((m) => ({ default: m.Thresholds })),
   Sales: () => import('./features/Sales').then((m) => ({ default: m.Sales })),
   ProductDetail: () => import('./features/ProductDetail').then((m) => ({ default: m.ProductDetail })),
   Stock: () => import('./features/Stock').then((m) => ({ default: m.Stock })),
   Cash: () => import('./features/Cash').then((m) => ({ default: m.Cash })),
-  GuidedCount: () => import('./features/GuidedCount').then((m) => ({ default: m.GuidedCount })),
-  Restock: () => import('./features/Restock').then((m) => ({ default: m.Restock })),
   Reports: () => import('./features/Reports').then((m) => ({ default: m.Reports })),
   Admin: () => import('./features/Admin').then((m) => ({ default: m.Admin })),
   Journal: () => import('./features/Journal').then((m) => ({ default: m.Journal })),
@@ -51,15 +49,15 @@ export default function App() {
           <Route path="cahier" element={<L.Journal />} />
           <Route path="produits" element={<Products />} />
           <Route path="produits/:id" element={<L.ProductDetail />} />
-          <Route path="molecules" element={<L.Molecules />} />
+          <Route path="molecules" element={<Navigate to="/reappro?onglet=molecules" replace />} />
           <Route path="stock" element={<L.Stock />} />
           <Route path="achats" element={<L.Purchasing />} />
           <Route path="achats/:id" element={<L.InvoicePage />} />
           <Route path="caisse" element={<L.Cash />} />
           <Route path="inventaires" element={<L.Inventories />} />
-          <Route path="inventaires/guide" element={<L.GuidedCount />} />
+          <Route path="inventaires/guide" element={<Navigate to="/inventaires" replace />} />
           <Route path="inventaires/:id" element={<L.InventorySessionPage />} />
-          <Route path="reappro" element={<L.Restock />} />
+          <Route path="reappro" element={<L.Thresholds />} />
           <Route path="notifications" element={<L.Notifications />} />
           <Route path="presence" element={<L.Attendance />} />
           <Route path="rapports" element={<L.Reports />} />

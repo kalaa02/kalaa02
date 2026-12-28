@@ -20,11 +20,11 @@ const NAV: Group[] = [
   { label: 'Tableau de bord', short: 'Accueil', icon: LayoutDashboard, end: true, subs: [{ to: '/', label: 'Tableau de bord' }] },
   { label: 'Vendre', short: 'Vendre', icon: ShoppingCart, accent: true, subs: [{ to: '/vente', label: 'Vendre' }] },
   { label: 'Ventes & caisse', short: 'Ventes', icon: Receipt, subs: [
-    { to: '/ventes', label: 'Historique des ventes' }, { to: '/cahier', label: 'Cahier de caisse' }, { to: '/caisse', label: 'Dépenses & caisse' }] },
+    { to: '/ventes', label: 'Historique des ventes' }, { to: '/caisse', label: 'Dépenses & caisse' }] },
   { label: 'Produits & stock', short: 'Produits', icon: Package, subs: [
-    { to: '/produits', label: 'Produits' }, { to: '/stock', label: 'Stock & lots' }, { to: '/molecules', label: 'Molécules' }, { to: '/inventaires', label: 'Inventaires' }] },
+    { to: '/produits', label: 'Produits' }, { to: '/stock', label: 'Stock & lots' }, { to: '/inventaires', label: 'Inventaires' }] },
   { label: 'Achats & fournisseurs', short: 'Achats', icon: Truck, subs: [
-    { to: '/achats', label: 'Factures & fournisseurs' }, { to: '/reappro', label: 'Réapprovisionnement' }] },
+    { to: '/achats', label: 'Factures & fournisseurs' }, { to: '/reappro', label: 'Seuils & commandes' }] },
   { label: 'Rapports', short: 'Rapports', icon: BarChart3, subs: [{ to: '/rapports', label: 'Rapports' }] },
   { label: 'Équipe & réglages', short: 'Équipe', icon: Settings, subs: [
     { to: '/presence', label: 'Présence' }, { to: '/admin', label: 'Administration', cap: 'users.manage' }] },

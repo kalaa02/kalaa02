@@ -3,12 +3,13 @@
 import { DRAFT_KEY, clearProductDraft, productDraft } from './productDraft'
 import { useMemo, useState } from 'react'
 import { useEffect } from 'react'
-import { parseBoxText, sameIngredient, shrinkPhoto, suggestCategory } from '../domain/productAssist'
+import { sameIngredient, shrinkPhoto, suggestCategory, type BoxFill } from '../domain/productAssist'
+import type { BoxField } from './BoxReader'
 import { guessIngredient } from '../domain/molecule'
 import { act, getState, useStore } from '../data/store'
 import { addOpeningStock, findDuplicates, saveCatalogLists, saveCategory, saveProduct, setDiscountPrice, setSellableStock, updateLotInfo, type ProductInput } from '../data/services'
 import { productLabel, useCan } from '../data/selectors'
-import { CATEGORY_COLORS, DEFAULT_FORMS, isExpired, sellableQty, suggestUnitName, expiryTooFar } from '../domain/rules'
+import { CATEGORY_COLORS, DEFAULT_FORMS, isExpired, sellableQty, suggestUnitName, expiryError } from '../domain/rules'
 import { dateFr } from '../domain/format'
 import { findByCode, parseGs1, productCode } from '../domain/gs1'
 import { toast } from '../data/store'
@@ -141,7 +142,7 @@ export function useProductFormModel({ product, onClose, onSaved, initialName, in
   const [fixInfo, setFixInfo] = useState({ expiry: '', reason: '' })
   const targets = activeLocs.filter((l) => fix[l.id] !== undefined && fix[l.id].trim() !== '').map((l) => ({ l, target: int(fix[l.id]) * factor(fixU) }))
   const rises = targets.some(({ l, target }) => target > currentAt(l.id))
-  const fixError = rises && !hasValidLot && !fixInfo.expiry ? 'Indiquez la péremption du stock ajouté.' : expiryTooFar(fixInfo.expiry)
+  const fixError = rises && !hasValidLot && !fixInfo.expiry ? 'Indiquez la péremption du stock ajouté.' : expiryError(fixInfo.expiry)
 
   const [more, setMore] = useState(!!product)
   const [ack, setAck] = useState(false)
@@ -182,28 +183,29 @@ export function useProductFormModel({ product, onClose, onSaved, initialName, in
   const twins = useMemo(() => sameIngredient(getState(), f.activeIngredient, product?.id), [f.activeIngredient, product?.id])
   const [newSup, setNewSup] = useState(false)
   // Photo de la boîte et lecture du texte (nom, dosage, péremption, lot)
-  const [reading, setReading] = useState<string | null>(null)
   const [camera, setCamera] = useState<null | 'read' | 'photo'>(null)
   const onPhoto = async (file?: Blob) => { if (!file) return; try { const photo = await shrinkPhoto(file); up({ photo }) } catch { toast('Photo illisible.', 'danger') } }
-  const onRead = async (file?: Blob) => {
-    if (!file) return
-    setReading('Lecture de la boîte…')
-    try {
-      if (!navigator.onLine && !localStorage.getItem('pharmaflow.ocrReady')) throw new Error('offline')
-      const { readBoxPhoto } = await import('../utils/ocr')
-      const got = await readBoxPhoto(file, (m) => setReading(m))
-      localStorage.setItem('pharmaflow.ocrReady', '1')
-      const r = parseBoxText(got.text)
-      const name = got.title || r.name
-      const photo = await shrinkPhoto(file).catch(() => '')
-      // mise à jour sur l'état le plus récent (la fiche a pu être modifiée pendant la lecture)
-      setF((x) => ({ ...x, photo: x.photo || photo, name: x.name.trim() ? x.name : name, dosage: x.dosage.trim() ? x.dosage : r.dosage }))
-      if (r.expiry && canStock) setStock((st) => ({ ...st, rows: st.rows.map((x, k) => (k === 0 && !x.expiry ? { ...x, expiry: r.expiry, batch: x.batch || r.batch } : x)) }))
-      toast(name || r.dosage || r.expiry ? `Lu : ${[name, r.dosage, r.expiry && `exp. ${dateFr(r.expiry)}`, r.batch && `lot ${r.batch}`].filter(Boolean).join(' · ')}. Vérifiez et corrigez si besoin.` : 'Texte non reconnu : rapprochez la boîte (le nom bien lisible), bonne lumière, sans reflet.', name || r.expiry ? 'success' : 'danger')
-    } catch (e) {
-      const m = String((e as Error)?.message)
-      toast(m === 'timeout' ? 'Lecture trop longue : reprenez la photo plus près du nom.' : m === 'offline' ? 'Connexion nécessaire la première fois (téléchargement du lecteur).' : 'Lecture impossible. Réessayez, ou tapez le nom.', 'danger')
-    } finally { setReading(null) }
+  /** Remplit la fiche avec ce qui a été lu sur les photos de la boîte (cases choisies seulement). */
+  const applyReading = async (r: BoxFill, fields: BoxField[], front?: Blob) => {
+    const on = new Set(fields)
+    const photo = front && !f.photo ? await shrinkPhoto(front).catch(() => '') : ''
+    setF((x) => ({
+      ...x,
+      ...(photo && !x.photo ? { photo } : {}),
+      ...(on.has('name') && r.name ? { name: r.name } : {}),
+      ...(on.has('dosage') && r.dosage ? { dosage: r.dosage } : {}),
+      ...(on.has('ingredient') && r.ingredient ? { activeIngredient: r.ingredient } : {}),
+      ...(on.has('form') && r.form ? { form: r.form, ...(!x.unitName || x.unitName === suggestUnitName(x.form) ? { unitName: suggestUnitName(r.form) } : {}) } : {}),
+      ...(on.has('barcode') && r.barcode ? { barcodes: [r.barcode, ...x.barcodes.slice(1).filter((b) => b !== r.barcode)] } : {}),
+    }))
+    if (canStock && (on.has('expiry') || on.has('batch'))) setStock((st) => ({ ...st, rows: st.rows.map((x, k) => (k === 0 ? { ...x, ...(on.has('expiry') && r.expiry ? { expiry: r.expiry } : {}), ...(on.has('batch') && r.batch ? { batch: r.batch } : {}) } : x)) }))
+    if (on.has('pack') && r.pack && !product) {
+      const u: ProductUnit[] = 'perBox' in r.pack
+        ? [{ unitType: 'box', factorToBaseUnit: r.pack.perBox, isDefaultSaleUnit: false }, { unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: true }]
+        : [{ unitType: 'box', factorToBaseUnit: r.pack.blisters * r.pack.perBlister, isDefaultSaleUnit: false }, { unitType: 'blister', factorToBaseUnit: r.pack.perBlister, isDefaultSaleUnit: true }, { unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: false }]
+      setPk(detectPack(u)); setCounts(countsOf(u)); setDefUnitRaw(u.find((x) => x.isDefaultSaleUnit)!.unitType)
+    }
+    toast(`${fields.length} case(s) remplie(s) depuis les photos. Vérifiez avant d'enregistrer.`, 'success')
   }
   useEffect(() => { if (draft) toast('Fiche reprise là où vous l’aviez laissée.', 'info') }, []) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -215,8 +217,9 @@ export function useProductFormModel({ product, onClose, onSaved, initialName, in
   const close = () => { if (!product) clearProductDraft(); onClose() }
   const dups = useMemo(() => (f.name.length > 2 || f.barcodes.some((b) => b.trim().length >= 6) ? findDuplicates(getState(), `${f.name} ${f.dosage}`, f.barcodes.filter(Boolean), product?.id) : []), [f.name, f.dosage, f.barcodes, product?.id])
 
-  const stockError = canStock && stockRows.some((x) => x.qty && !x.expiry) ? 'Indiquez la date de péremption.' : canStock ? stockRows.map((x) => expiryTooFar(x.expiry)).find(Boolean) ?? '' : ''
-  const lotDateError = Object.values(lotDates).map((d) => expiryTooFar(d)).find(Boolean) ?? ''
+  const stockError = canStock && stockRows.some((x) => x.qty && !x.expiry) ? 'Indiquez la date de péremption.' : canStock ? stockRows.map((x) => expiryError(x.expiry)).find(Boolean) ?? '' : ''
+  // une date inchangée (même passée) reste acceptée : seule une nouvelle date est contrôlée
+  const lotDateError = Object.entries(lotDates).map(([id, d]) => d === s.lots.find((l) => l.id === id)?.expiryDate ? '' : expiryError(d)).find(Boolean) ?? ''
   const invalid = !!lotDateError || !f.name.trim() || (dups.length > 0 && !product && !ack) || !!stockError || !!fixError || !!discError || (newCat !== null && !newCat.trim())
 
   const save = (again: boolean) => {
@@ -245,5 +248,5 @@ export function useProductFormModel({ product, onClose, onSaved, initialName, in
     } else { close(); onSaved?.(p.id) }
   }
 
-  return { ack, activeLocs, bigUnit, boxScan, camera, can, canFix, canStock, catAuto, catTouched, cats, close, counts, currentAt, def, defUnit, disc, discBase, discError, draft, dups, editLots, emptyRow, expiredQty, f, factor, fix, fixError, fixInfo, fixU, fixUnit, forms, fresh, guess, hasValidLot, initialBarcode, initialName, invalid, lotDateError, lotDates, manage, more, newCat, newForm, newSup, nm, onClose, onPhoto, onRead, onSaved, onScanned, pk, presets, price, priceUnit, product, pu, reading, rises, s, salePriceBase, save, savedList, scan, setAck, setBoxScan, setCamera, setCatAuto, setCatTouched, setCount, setCounts, setDefUnit, setDefUnitRaw, setDisc, setF, setFix, setFixInfo, setFixUnit, setLotDates, setManage, setMore, setNewCat, setNewForm, setNewSup, setPk, setPrice, setPriceUnit, setReading, setRow, setSavedList, setScan, setSplitLotId, setStock, splitLotId, stock, stockError, stockQty, stockRows, stockUnit, targets, today, twins, units, up }
+  return { ack, activeLocs, applyReading, bigUnit, boxScan, camera, can, canFix, canStock, catAuto, catTouched, cats, close, counts, currentAt, def, defUnit, disc, discBase, discError, draft, dups, editLots, emptyRow, expiredQty, f, factor, fix, fixError, fixInfo, fixU, fixUnit, forms, fresh, guess, hasValidLot, initialBarcode, initialName, invalid, lotDateError, lotDates, manage, more, newCat, newForm, newSup, nm, onClose, onPhoto, onSaved, onScanned, pk, presets, price, priceUnit, product, pu, rises, s, salePriceBase, save, savedList, scan, setAck, setBoxScan, setCamera, setCatAuto, setCatTouched, setCount, setCounts, setDefUnit, setDefUnitRaw, setDisc, setF, setFix, setFixInfo, setFixUnit, setLotDates, setManage, setMore, setNewCat, setNewForm, setNewSup, setPk, setPrice, setPriceUnit, setRow, setSavedList, setScan, setSplitLotId, setStock, splitLotId, stock, stockError, stockQty, stockRows, stockUnit, targets, today, twins, units, up }
 }

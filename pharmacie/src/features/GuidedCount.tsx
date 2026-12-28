@@ -20,7 +20,7 @@ type Show = 'todo' | 'done' | 'all'
 const monthEnd = (ym: string) => { const [y, m] = ym.split('-').map(Number); return `${ym}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}` }
 const letterOf = (p: Product) => { const c = p.name.trim()[0]?.toUpperCase() ?? '#'; return /[A-Z]/.test(c.normalize('NFD')[0]) ? c.normalize('NFD')[0] : '#' }
 
-export function GuidedCount() {
+export function GuidedCount({ embedded = false }: { embedded?: boolean }) {
   const s = useStore((x) => x)
   const can = useCan()
   const [since, setSince] = useState(() => localStorage.getItem(SINCE_KEY) ?? '')
@@ -92,7 +92,7 @@ export function GuidedCount() {
   const cp = counting ? s.products.find((p) => p.id === counting.id) : undefined
   return (
     <div>
-      <Link to="/inventaires" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-primary mb-4"><ArrowLeft className="size-4" /> Inventaires</Link>
+      {!embedded && <Link to="/inventaires" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-primary mb-4"><ArrowLeft className="size-4" /> Inventaires</Link>}
       <PageHeader title="Inventaire guidé" subtitle="Produit par produit : nombre de boîtes et date de péremption. Le stock devient celui compté." icon={ClipboardList}
         actions={<>
           <Button variant="secondary" icon={Printer} onClick={printSheet}>Feuille à imprimer</Button>

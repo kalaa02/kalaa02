@@ -4,10 +4,13 @@ import { SupplierModal } from './SupplierModal'
 import { Button, Field, Input, Modal, Select, cx } from '../components/ui'
 import { CameraScanner } from '../components/CameraScanner'
 import { PhotoCapture } from '../components/PhotoCapture'
+import { BoxReader } from './BoxReader'
 import {  guessSpecialty } from '../domain/molecule'
 import { LotInfoModal } from './LotModals'
 import { productLabel } from '../data/selectors'
-import {  describeQty, suggestUnitName, unitTitle, unitWord, maxExpiryISO, expiryTooFar } from '../domain/rules'
+import { marginFor } from '../data/services'
+import { priceWithMargin } from '../domain/productMatch'
+import {  describeQty, suggestUnitName, unitTitle, unitWord, maxExpiryISO, todayISO, expiryError } from '../domain/rules'
 import {  money } from '../domain/format'
 import type {  UnitType } from '../domain/types'
 import { CatalogSettings, packDescription } from './CatalogSettings'
@@ -15,7 +18,7 @@ import { detectPack, fromPreset, int, num, useProductFormModel, type Pack, type 
 
 /** Ancienne fiche (en blocs, cartes de conditionnement), au choix de chaque membre. */
 export function ProductFormClassic(props: ProductFormProps) {
-  const { ack, activeLocs, boxScan, camera, can, canFix, canStock, catAuto, cats, close, currentAt, def, disc, discBase, discError, dups, editLots, emptyRow, expiredQty, f, factor, fix, fixError, fixInfo, fixU, forms, guess, hasValidLot, invalid, lotDateError, lotDates, manage, more, newCat, newForm, newSup, nm, onClose, onPhoto, onRead, onScanned, pk, presets, price, product, pu, reading, rises, s, salePriceBase, save, savedList, scan, setAck, setBoxScan, setCamera, setCatAuto, setCatTouched, setDefUnitRaw, setDisc, setFix, setFixInfo, setFixUnit, setLotDates, setManage, setMore, setNewCat, setNewForm, setNewSup, setPk, setPrice, setPriceUnit, setRow, setScan, setSplitLotId, setStock, splitLotId, stock, stockQty, stockRows, stockUnit, targets, today, twins, units, up } = useProductFormModel(props, { priceFollowsSaleUnit: false })
+  const { applyReading, ack, activeLocs, boxScan, camera, can, canFix, canStock, catAuto, cats, close, currentAt, def, disc, discBase, discError, dups, editLots, emptyRow, expiredQty, f, factor, fix, fixError, fixInfo, fixU, forms, guess, hasValidLot, invalid, lotDateError, lotDates, manage, more, newCat, newForm, newSup, nm, onClose, onPhoto, onScanned, pk, presets, price, product, pu, rises, s, salePriceBase, save, savedList, scan, setAck, setBoxScan, setCamera, setCatAuto, setCatTouched, setDefUnitRaw, setDisc, setFix, setFixInfo, setFixUnit, setLotDates, setManage, setMore, setNewCat, setNewForm, setNewSup, setPk, setPrice, setPriceUnit, setRow, setScan, setSplitLotId, setStock, splitLotId, stock, stockQty, stockRows, stockUnit, targets, twins, units, up } = useProductFormModel(props, { priceFollowsSaleUnit: false })
   const packCard = (value: Pack, title: string, text: string) => (
     <button type="button" onClick={() => setPk({ ...pk, pack: value, presetId: undefined })}
       className={cx('rounded-xl p-3 text-left ring-1 transition', pk.pack === value && !pk.presetId ? 'ring-2 ring-primary bg-primary-50/50' : 'ring-slate-200 hover:ring-slate-300')}>
@@ -33,16 +36,18 @@ export function ProductFormClassic(props: ProductFormProps) {
       </>}>
       <div className="space-y-5">
         {/* 1. Identité */}
+        <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-400"><span className="grid size-5 place-items-center rounded-full bg-primary-50 text-[11px] text-primary">1</span>Identité du produit</p>
         <div className="grid sm:grid-cols-[1fr_140px] gap-3">
           <Field label="Nom du produit"><Input id="pf-name" value={f.name} onChange={(e) => up({ name: e.target.value })} placeholder="Ex. : Paracétamol" autoFocus /></Field>
           <Field label="Dosage"><Input value={f.dosage} onChange={(e) => up({ dosage: e.target.value })} placeholder="500 mg" /></Field>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {f.photo && <span className="relative"><img src={f.photo} alt="Photo du produit" className="size-14 rounded-xl object-cover ring-1 ring-slate-200" /><button type="button" aria-label="Retirer la photo" onClick={() => up({ photo: '' })} className="absolute -right-1.5 -top-1.5 grid size-5 place-items-center rounded-full bg-white text-danger shadow ring-1 ring-slate-200"><X className="size-3" /></button></span>}
-          <Button type="button" size="sm" variant="secondary" icon={ScanText} disabled={!!reading} onClick={() => setCamera('read')} title="Photo de la boîte : remplit le nom, le dosage, la péremption et le lot">{reading ?? 'Lire la boîte'}</Button>
+          <Button type="button" size="sm" variant="secondary" icon={ScanText} onClick={() => setCamera('read')} title="Photos des faces de la boîte : remplit le nom, le dosage, le principe actif, la forme, le code-barres, la péremption et le lot">Lire la boîte</Button>
           <Button type="button" size="sm" variant="secondary" icon={ImagePlus} onClick={() => setCamera('photo')}>{f.photo ? 'Changer la photo' : 'Ajouter une photo'}</Button>
-          <PhotoCapture open={camera !== null} onClose={() => setCamera(null)} title={camera === 'read' ? 'Lire la boîte' : 'Photo du produit'}
-            hint={camera === 'read' ? 'Face de la boîte avec le nom bien visible, de près, bonne lumière.' : undefined} onPhoto={(b) => { if (camera === 'read') void onRead(b); else void onPhoto(b) }} />
+          <PhotoCapture open={camera === 'photo'} onClose={() => setCamera(null)} title="Photo du produit" onPhoto={(b) => void onPhoto(b)} />
+          <BoxReader open={camera === 'read'} onClose={() => setCamera(null)} onApply={(r, k, b) => void applyReading(r, k, b)} forms={forms} withStock={canStock} withPack={!product}
+            filled={{ name: !!f.name.trim(), dosage: !!f.dosage.trim(), ingredient: !!f.activeIngredient.trim(), barcode: !!f.barcodes[0]?.trim(), expiry: !!stock.rows[0]?.expiry, batch: !!stock.rows[0]?.batch }} />
         </div>
         <div className="grid sm:grid-cols-3 gap-3">
           <Field label="Principe actif" hint={twins.length ? undefined : 'DCI, ex. Amoxicilline'}>
@@ -102,7 +107,9 @@ export function ProductFormClassic(props: ProductFormProps) {
         </Field>
 
         {/* 2. Conditionnement */}
-        <div>
+        <div className="border-t border-slate-100 pt-4">
+          <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-400"><span className="grid size-5 place-items-center rounded-full bg-primary-50 text-[11px] text-primary">2</span>Conditionnement</p>
+          <div className="h-2" />
           <p className="mb-1.5 text-sm font-medium text-slate-700">Comment est-il conditionné ?</p>
           <div className="grid sm:grid-cols-3 gap-2">
             {packCard('boxBlister', 'Boîte de plaquettes', 'Comprimés, gélules…')}
@@ -149,6 +156,7 @@ export function ProductFormClassic(props: ProductFormProps) {
         </div>
 
         {/* 3. Prix (à la création avec stock : sur la même ligne que le prix d'achat et la péremption, plus bas) */}
+        <div className="border-t border-slate-100 pt-4"><p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-400"><span className="grid size-5 place-items-center rounded-full bg-primary-50 text-[11px] text-primary">3</span>{canStock ? 'Prix, stock et péremption' : 'Prix'}</p></div>
         {!canStock && <div>
           <p className="mb-1.5 text-sm font-medium text-slate-700">Prix de vente</p>
           <div className="flex gap-2 items-center">
@@ -197,13 +205,23 @@ export function ProductFormClassic(props: ProductFormProps) {
                       onChange={(e) => { setPriceUnit(stockUnit); setPrice(e.target.value) }} className={cx(num(price) > 0 && num(x.cost) >= Math.round(salePriceBase * factor(stockUnit)) && 'ring-red-300')} />
                       : <span className="flex h-10 items-center px-3 text-sm text-slate-400 tabular">{num(price) ? `= ${money(Math.round(salePriceBase * factor(stockUnit)))}` : '—'}</span>}
                   </Field>
-                  <Field label={i === 0 ? 'Péremption' : ''} error={x.qty && !x.expiry ? 'Obligatoire' : expiryTooFar(x.expiry) || undefined} className="col-span-5 sm:col-span-1"><Input type="date" max={maxExpiryISO()} value={x.expiry} onChange={(e) => setRow(i, { expiry: e.target.value })} aria-label={`Péremption ${i + 1}`} /></Field>
+                  <Field label={i === 0 ? 'Péremption' : ''} error={x.qty && !x.expiry ? 'Obligatoire' : expiryError(x.expiry) || undefined} className="col-span-5 sm:col-span-1"><Input type="date" min={todayISO()} max={maxExpiryISO()} value={x.expiry} onChange={(e) => setRow(i, { expiry: e.target.value })} aria-label={`Péremption ${i + 1}`} /></Field>
                   {stock.rows.length > 1 ? <Button type="button" variant="ghost" aria-label="Retirer cette date" onClick={() => setStock({ ...stock, rows: stock.rows.filter((_, k) => k !== i) })}><Trash2 className="size-4" /></Button> : <span className="w-10" />}
                   {x.batch && <p className="col-span-6 sm:col-span-5 -mt-1 text-xs text-slate-500">Lot {x.batch}</p>}
                 </div>
               ))}
             </div>
             <Button type="button" size="sm" variant="secondary" icon={Plus} className="mt-2" onClick={() => setStock({ ...stock, rows: [...stock.rows, emptyRow] })}>Autre date de péremption</Button>
+            {(() => {
+              const cost = num(stockRows[0].cost), sale = Math.round(salePriceBase * factor(stockUnit))
+              if (!(cost > 0)) return null
+              const pct = marginFor(s, { categoryId: f.categoryId, form: f.form })
+              const proposed = priceWithMargin(cost, pct)
+              return <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                {num(price) > 0 && sale <= cost && <span className="rounded-lg bg-red-50 px-2 py-1 font-medium text-danger ring-1 ring-red-200">Prix de vente ≤ prix d'achat : vente à perte.</span>}
+                {proposed !== sale && <button type="button" onClick={() => { setPriceUnit(stockUnit); setPrice(String(proposed)) }} className="rounded-lg bg-violet-50 px-2 py-1 font-medium text-violet-700 ring-1 ring-violet-200 hover:bg-violet-100">Prix proposé (marge {pct} %) : {money(proposed)} / {unitWord(nm, stockUnit)} — appliquer</button>}
+              </div>
+            })()}
             <p className="mt-2 text-xs text-slate-500">
               {num(price) > 0 ? units.filter((u) => u.unitType !== stockUnit).map((u) => `Vente ${unitWord(nm, u.unitType)} : ${money(Math.round(salePriceBase * u.factorToBaseUnit))}`).join(' · ') : 'Sans prix de vente, le produit ne pourra pas être vendu.'}
               {num(price) > 0 && num(stockRows[0].cost) > 0 && <> · marge {money(Math.round(salePriceBase * factor(stockUnit) - num(stockRows[0].cost)))} / {unitWord(nm, stockUnit)} ({Math.round((salePriceBase * factor(stockUnit) / num(stockRows[0].cost) - 1) * 100)} %)</>}
@@ -220,7 +238,7 @@ export function ProductFormClassic(props: ProductFormProps) {
               {editLots.map(({ l, qty }) => (
                 <div key={l.id} className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="w-40 text-slate-600">{describeQty(product, qty)}{l.batchNumber && <span className="block text-xs text-slate-400">lot {l.batchNumber}</span>}</span>
-                  <Input type="date" max={maxExpiryISO()} value={lotDates[l.id] ?? l.expiryDate} onChange={(e) => setLotDates({ ...lotDates, [l.id]: e.target.value })} className="!w-44" aria-label={`Péremption du lot ${l.batchNumber ?? ''}`} />
+                  <Input type="date" min={todayISO()} max={maxExpiryISO()} value={lotDates[l.id] ?? l.expiryDate} onChange={(e) => setLotDates({ ...lotDates, [l.id]: e.target.value })} className="!w-44" aria-label={`Péremption du lot ${l.batchNumber ?? ''}`} />
                   <Button type="button" size="sm" variant="ghost" onClick={() => setSplitLotId(l.id)}>Une partie a une autre date</Button>
                 </div>
               ))}
@@ -250,7 +268,7 @@ export function ProductFormClassic(props: ProductFormProps) {
               })}
             </div>
             <div className="mt-3 grid sm:grid-cols-2 gap-3">
-              {rises && <Field label={hasValidLot ? 'Péremption (si nouveau lot)' : 'Péremption du stock ajouté'} error={fixError || undefined}><Input type="date" max={maxExpiryISO()} value={fixInfo.expiry} min={today} onChange={(e) => setFixInfo({ ...fixInfo, expiry: e.target.value })} /></Field>}
+              {rises && <Field label={hasValidLot ? 'Péremption (si nouveau lot)' : 'Péremption du stock ajouté'} error={fixError || undefined}><Input type="date" min={todayISO()} max={maxExpiryISO()} value={fixInfo.expiry} onChange={(e) => setFixInfo({ ...fixInfo, expiry: e.target.value })} /></Field>}
               {targets.length > 0 && <Field label="Motif" className={rises ? '' : 'sm:col-span-2'}><Input value={fixInfo.reason} onChange={(e) => setFixInfo({ ...fixInfo, reason: e.target.value })} placeholder="Ex. : comptage du rayon" /></Field>}
             </div>
             <p className="mt-2 text-xs text-slate-500">
@@ -261,7 +279,7 @@ export function ProductFormClassic(props: ProductFormProps) {
         )}
 
         {/* 5. Options */}
-        <div>
+        <div className="border-t border-slate-100 pt-4">
           <button type="button" onClick={() => setMore(!more)} className="flex items-center gap-1 text-sm font-medium text-primary">
             <ChevronDown className={cx('size-4 transition', more && 'rotate-180')} /> Plus d'options (seuil, autres noms…)
           </button>

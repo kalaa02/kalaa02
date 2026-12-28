@@ -25,7 +25,7 @@ export function Notifications() {
   useEffect(() => () => { const ids = [...seen.current]; if (ids.length) setRaw((d) => { for (const n of d.notifications) if (ids.includes(n.id) && n.status === 'unread') n.status = 'read' }) }, [])
   const open = (n: (typeof list)[number]) => {
     if (n.status === 'unread') setStatus([n.id], 'read')
-    nav(n.type === 'requisition' ? '/reappro' : n.entityType === 'molecule' || n.entityType === 'category' ? '/molecules' : n.entityType === 'product' ? `/produits/${n.entityId}` : n.entityType === 'lot' ? `/produits/${s.lots.find((l) => l.id === n.entityId)?.productId}` : n.entityType === 'invoice' ? `/achats/${n.entityId}` : n.entityType === 'sale' ? `/ventes?id=${n.entityId}` : '/caisse')
+    nav(n.type === 'requisition' ? '/reappro' : n.entityType === 'molecule' || n.entityType === 'category' ? '/reappro?onglet=molecules' : n.entityType === 'product' ? `/produits/${n.entityId}` : n.entityType === 'lot' ? `/produits/${s.lots.find((l) => l.id === n.entityId)?.productId}` : n.entityType === 'invoice' ? `/achats/${n.entityId}` : n.entityType === 'sale' ? `/ventes?id=${n.entityId}` : '/caisse')
   }
   const [perm, setPerm] = useState(typeof Notification !== 'undefined' ? Notification.permission : 'denied')
   const count = (st: string) => s.notifications.filter((n) => n.status === st).length

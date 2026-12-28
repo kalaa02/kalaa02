@@ -5,7 +5,7 @@ import { Badge, Button, Field, Input, Modal, Select, Tabs, Textarea } from '../c
 import { act, useStore } from '../data/store'
 import {  adjustStock, splitLot, supplierReturn, transferStock, updateLotInfo } from '../data/services'
 import { productLabel, useCan } from '../data/selectors'
-import {  maxExpiryISO } from '../domain/rules'
+import { maxExpiryISO, todayISO } from '../domain/rules'
 import {  unitWord, daysUntil, describeQty, isExpired } from '../domain/rules'
 import { dateFr, relativeDays } from '../domain/format'
 
@@ -37,7 +37,7 @@ export function LotInfoModal({ lotId, onClose, initialMode = 'edit' }: { lotId: 
           <Tabs value={mode} onChange={setMode} items={[{ value: 'edit', label: 'Tout ce lot' }, { value: 'split', label: 'Une partie a une autre date' }]} />
         )}
         {mode === 'edit' ? <>
-          <Field label="Date de péremption"><Input type="date" max={maxExpiryISO()} value={f.expiryDate} onChange={(e) => setF({ ...f, expiryDate: e.target.value })} /></Field>
+          <Field label="Date de péremption"><Input type="date" min={todayISO()} max={maxExpiryISO()} value={f.expiryDate} onChange={(e) => setF({ ...f, expiryDate: e.target.value })} /></Field>
           <Field label="N° de lot" hint="Facultatif"><Input value={f.batchNumber} onChange={(e) => setF({ ...f, batchNumber: e.target.value })} className="font-mono" /></Field>
           {lot.invoiceId && <p className="text-xs text-slate-500">La ligne de la facture d'origine est mise à jour aussi.</p>}
         </> : <>
@@ -47,7 +47,7 @@ export function LotInfoModal({ lotId, onClose, initialMode = 'edit' }: { lotId: 
             <Field label="En"><Select value={sp.unit} onChange={(e) => setSp({ ...sp, unit: e.target.value as typeof sp.unit })}>{p.units.map((u) => <option key={u.unitType} value={u.unitType}>{unitWord(p, u.unitType, 2)}</option>)}</Select></Field>
           </div>
           {bals.length > 1 && <Field label="Emplacement"><Select value={sp.locationId} onChange={(e) => setSp({ ...sp, locationId: e.target.value })}>{bals.map((b) => <option key={b.locationId} value={b.locationId}>{s.locations.find((l) => l.id === b.locationId)?.name} ({b.quantityBase} u.)</option>)}</Select></Field>}
-          <Field label="Son autre date de péremption"><Input type="date" max={maxExpiryISO()} value={sp.expiryDate} onChange={(e) => setSp({ ...sp, expiryDate: e.target.value })} /></Field>
+          <Field label="Son autre date de péremption"><Input type="date" min={todayISO()} max={maxExpiryISO()} value={sp.expiryDate} onChange={(e) => setSp({ ...sp, expiryDate: e.target.value })} /></Field>
           <Field label="N° de lot" hint="Facultatif"><Input value={sp.batchNumber} onChange={(e) => setSp({ ...sp, batchNumber: e.target.value })} className="font-mono" /></Field>
           {spBase > 0 && sp.expiryDate && spBase <= spMax && <p className="rounded-xl bg-primary-50 p-3 text-xs text-navy">Résultat : {describeQty(p, qty - spBase)} au {dateFr(lot.expiryDate)} et {describeQty(p, spBase)} au {dateFr(sp.expiryDate)}. À la vente, le lot qui périme le plus tôt part en premier.</p>}
         </>}

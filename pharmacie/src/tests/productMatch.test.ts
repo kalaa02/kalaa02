@@ -231,7 +231,8 @@ describe('état du stock (Excel)', () => {
     const { s, ctx, loc } = setup()
     const units = [{ unitType: 'box' as const, factorToBaseUnit: 100, isDefaultSaleUnit: false }, { unitType: 'blister' as const, factorToBaseUnit: 10, isDefaultSaleUnit: true }, { unitType: 'unit' as const, factorToBaseUnit: 1, isDefaultSaleUnit: false }]
     const p = S.saveProduct(s, ctx, { name: 'Paracétamol', dosage: '500 mg', form: 'Comprimé', categoryId: s.categories[0].id, salePriceBase: 20, threshold: 0, controlled: false, barcodes: [], aliases: [], units })
-    S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 250, expiryDate: '2000-01-31', purchasePriceBase: 12, locationId: loc })
+    S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 250, expiryDate: '2029-01-31', purchasePriceBase: 12, locationId: loc })
+    s.lots.find((l) => l.productId === p.id && l.expiryDate === '2029-01-31')!.expiryDate = '2000-01-31' // lot devenu périmé depuis
     S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 100, expiryDate: '2030-01-31', purchasePriceBase: 15, locationId: loc })
     const rows = stockRows(s).rows.filter((r) => r[1] === 'Paracétamol 500 mg')
     const col = (h: string) => STOCK_HEADERS.indexOf(h)
@@ -273,5 +274,32 @@ describe('péremption au plus 7 ans', () => {
     const p = S.saveProduct(s, ctx, { name: 'Testine', dosage: '', form: 'Comprimé', categoryId: s.categories[0].id, salePriceBase: 10, threshold: 0, controlled: false, barcodes: [], aliases: [], units: [{ unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: true }] })
     const far = `${new Date().getFullYear() + 8}-01-31`
     expect(() => S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 5, expiryDate: far, purchasePriceBase: 1, locationId: loc })).toThrow(/trop lointaine/)
+  })
+})
+
+describe('péremption déjà passée', () => {
+  it('refusée à l’entrée du stock, acceptée le jour même', async () => {
+    const { expiryPast } = await import('../domain/rules')
+    expect(expiryPast('2026-12-27', '2026-12-28')).toMatch(/déjà passée/)
+    expect(expiryPast('2026-12-28', '2026-12-28')).toBe('')
+    const { s, ctx, loc } = setup()
+    const p = S.saveProduct(s, ctx, { name: 'Passine', dosage: '', form: 'Comprimé', categoryId: s.categories[0].id, salePriceBase: 10, threshold: 0, controlled: false, barcodes: [], aliases: [], units: [{ unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: true }] })
+    expect(() => S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 5, expiryDate: '2020-01-31', purchasePriceBase: 1, locationId: loc })).toThrow(/déjà passée/)
+  })
+})
+
+describe('codes QR et contrôle des codes-barres', () => {
+  it('lit un QR GS1 Digital Link, un QR texte, et vérifie la clé EAN', async () => {
+    const { parseGs1, productCode, validGtin, findByCode } = await import('../domain/gs1')
+    const dl = parseGs1('https://id.gs1.org/01/03400930000120/10/AB12/21/XYZ?17=290331')!
+    expect(dl).toMatchObject({ gtin: '03400930000120', batch: 'AB12', serial: 'XYZ', expiry: '2029-03-31' })
+    expect(parseGs1('https://example.com/produit/42')).toBeNull()
+    const qt = parseGs1('GTIN: 3400930000120 LOT: K7781 EXP: 03/2028')!
+    expect(qt).toMatchObject({ gtin: '03400930000120', batch: 'K7781', expiry: '2028-03-31' })
+    expect(productCode('https://id.gs1.org/01/03400930000120/10/AB12')).toBe('03400930000120')
+    expect(findByCode([{ barcodes: ['3400930000120'] }], 'https://id.gs1.org/01/03400930000120/10/AB12')).toBeTruthy()
+    expect(validGtin('3400930000120')).toBe(true)
+    expect(validGtin('3400930000121')).toBe(false)
+    expect(validGtin('ABC-12')).toBe(true)
   })
 })

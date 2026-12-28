@@ -1,6 +1,7 @@
 // Aides à la saisie d'un produit (reprises du formulaire « Saisie Excel Médicaments ») :
 // catégorie proposée automatiquement, produits au même principe actif, lecture du texte d'une boîte.
 import { normalize, similarity } from './rules'
+import { parseExpiryText, parseGs1 } from './gs1'
 import type { AppState, Product } from './types'
 
 /** Mots-clés par famille : servent quand aucun produit semblable n'est encore classé. */
@@ -76,4 +77,65 @@ export async function shrinkPhoto(file: Blob, max = 200): Promise<string> {
   c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k)
   c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height)
   return c.toDataURL('image/jpeg', 0.72)
+}
+
+/** Ce qu'on retient de plusieurs photos d'une même boîte (faces différentes). */
+export interface BoxFill {
+  name: string; dosage: string; ingredient: string; form: string; expiry: string; batch: string; barcode: string
+  /** conditionnement lu : « 3 x 10 » (plaquettes × unités) ou « boîte de 20 » */
+  pack?: { blisters: number; perBlister: number } | { perBox: number }
+}
+export interface FaceReading { text: string; title: string; h: number }
+
+const FORM_WORDS: [RegExp, string][] = [
+  [/\b(comprim[eé]s?|tablets?|cps?)\b/i, 'comprimé'], [/\b(g[eé]lules?|capsules?|caps)\b/i, 'gélule'], [/\b(sirop|syrup)\b/i, 'sirop'],
+  [/\b(suspension)\b/i, 'suspension'], [/\b(injectable|injection|ampoules?|inj)\b/i, 'injectable'], [/\b(suppositoires?|suppository)\b/i, 'suppositoire'],
+  [/\b(pommade|ointment)\b/i, 'pommade'], [/\b(cr[eè]me|cream)\b/i, 'crème'], [/\b(collyre|eye drops?)\b/i, 'collyre'], [/\b(sachets?|poudre|powder)\b/i, 'sachet'],
+]
+const NOT_INGREDIENT = /^(comprim|tablet|g[eé]lule|capsule|chaque|each|contient|contains|sirop|boite|box|dose|pour|for|film|pellicul|enrob|coated|sec|usage)/i
+
+/**
+ * Fusionne la lecture de plusieurs faces : le nom vient de la face où il est écrit le plus gros,
+ * la péremption et le lot du code carré GS1 s'il a été lu (plus fiable que le texte), sinon du texte.
+ */
+export function mergeBoxReadings(faces: FaceReading[], codes: string[], forms: string[] = []): BoxFill {
+  const all = faces.map((x) => x.text).join('\n')
+  const per = faces.map((x) => parseBoxText(x.text))
+  const best = [...faces].filter((x) => x.title).sort((a, b) => b.h - a.h)[0]
+  const name = best?.title || per.find((r) => r.name)?.name || ''
+  const dosage = per.find((r) => r.dosage)?.dosage ?? ''
+  // codes : GS1 (DataMatrix / QR) d'abord, puis EAN
+  let expiry = '', batch = '', gtin = ''
+  for (const c of codes) {
+    const g = parseGs1(c)
+    if (g) { gtin ||= g.gtin ?? ''; expiry ||= g.expiry ?? ''; batch ||= g.batch ?? '' }
+  }
+  // le code imprimé sous les barres (EAN) de préférence ; sinon le GTIN du code carré
+  const barcode = codes.map((c) => c.trim()).find((c) => /^\d{8,13}$/.test(c)) ?? gtin
+  expiry ||= per.find((r) => r.expiry)?.expiry || parseExpiryText(all) || ''
+  batch ||= per.find((r) => r.batch)?.batch ?? ''
+  // principe actif : après « composition / contient / contains », sinon le mot devant un dosage, s'il diffère du nom
+  const lines = all.split('\n').map((l) => l.trim()).filter(Boolean)
+  let ingredient = ''
+  const comp = all.match(/(?:composition|contient|contains|principe actif|substance active|active ingredient|DCI)\s*[:\-]?\s*(?:[^\n]*?(?:contient|contains)\s*[:\-]?)?\s*\n?\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ\- ]{3,40}?)\s*(?:\(|\d|\n|,|$)/i)
+  if (comp && !NOT_INGREDIENT.test(comp[1].trim())) ingredient = comp[1].trim()
+  if (!ingredient) {
+    const firstName = normalize(name).split(/\s+/)[0] ?? ''
+    for (const l of lines) {
+      const m = l.match(/([A-Za-zÀ-ÿ]{4,}(?:\s+[A-Za-zÀ-ÿ]{4,})?)\s+\d+(?:[.,]\d+)?\s*(?:mg|g|ml|mcg|µg|ui)\b/i)
+      if (m && !NOT_INGREDIENT.test(m[1]) && normalize(m[1]).split(/\s+/)[0] !== firstName) { ingredient = m[1]; break }
+    }
+  }
+  // forme : premier mot reconnu, ramené à la liste des formes de la pharmacie
+  let form = ''
+  for (const [re, w] of FORM_WORDS) if (re.test(all)) { form = forms.find((f) => normalize(f).startsWith(normalize(w).slice(0, 5))) ?? ''; if (form) break }
+  // conditionnement : « 3 x 10 », « 2 blisters de 10 », « boîte de 20 », « 30 comprimés »
+  let pack: BoxFill['pack']
+  const axb = all.match(/\b(\d{1,2})\s*(?:x|×|blisters?\s*(?:de|of)|plaquettes?\s*de)\s*(\d{1,3})\b/i)
+  if (axb && +axb[1] >= 1 && +axb[1] <= 20 && +axb[2] >= 2 && +axb[2] <= 100) pack = { blisters: +axb[1], perBlister: +axb[2] }
+  else {
+    const n = all.match(/\b(?:bo[iî]te|box|pack|flacon)\s*(?:de|of)\s*(\d{1,3})\b/i) ?? all.match(/\b(\d{1,3})\s*(?:ampoules|sachets|suppositoires|comprim[eé]s|g[eé]lules|tablets|capsules)\b/i)
+    if (n && +n[1] >= 2 && +n[1] <= 500) pack = { perBox: +n[1] }
+  }
+  return { name, dosage, ingredient: ingredient.replace(/\s+/g, ' '), form, expiry, batch, barcode, pack }
 }

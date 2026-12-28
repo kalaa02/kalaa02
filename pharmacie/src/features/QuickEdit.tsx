@@ -123,11 +123,11 @@ export function ExpiryCell({ s, p, editable, pending, setPending, onOpen }: {
   if (lots.length === 1) {
     const l = lots[0]
     if (!editable) return <span className="text-sm text-slate-600 whitespace-nowrap">{dateFr(l.expiryDate)}</span>
-    return <CommitInput type="date" max={maxExpiryISO()} value={l.expiryDate} aria-label={`Péremption de ${p.name}`} className="w-36 min-w-36"
+    return <CommitInput type="date" min={todayISO()} max={maxExpiryISO()} value={l.expiryDate} aria-label={`Péremption de ${p.name}`} className="w-36 min-w-36"
       onCommit={(v) => v ? act((d, ctx) => { updateLotInfo(d, ctx, l.id, { expiryDate: v }); return true }, { success: 'Péremption modifiée.' }) ?? false : false} />
   }
   if (!editable) return <span className="text-xs text-slate-400">—</span>
-  return <input type="date" max={maxExpiryISO()} value={pending} min={todayISO()} onClick={stop} onChange={(e) => setPending(e.target.value)} aria-label={`Péremption du stock à ajouter pour ${p.name}`}
+  return <input type="date" min={todayISO()} max={maxExpiryISO()} value={pending} onClick={stop} onChange={(e) => setPending(e.target.value)} aria-label={`Péremption du stock à ajouter pour ${p.name}`}
     title="Pas encore de lot : date du stock que vous allez ajouter" className={cx(cell, 'w-36 min-w-36 text-slate-500', pending && 'text-navy')} />
 }
 

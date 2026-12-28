@@ -342,37 +342,58 @@ export async function readImageText(file: File, onProgress: OnProgress = () => {
  * deux lectures (texte épars puis bloc) et délai maximal : en cas d'échec, une erreur claire plutôt qu'un plantage.
  */
 export async function readBoxPhoto(photo: Blob, onProgress: OnProgress = () => {}, timeoutMs = 120000): Promise<{ text: string; title: string }> {
+  const [r] = await readBoxPhotos([photo], onProgress, timeoutMs)
+  return r
+}
+
+/**
+ * Plusieurs photos d'une même boîte (devant, côtés, rabat) lues l'une après l'autre avec un seul lecteur.
+ * Pour chaque face : le texte, le plus gros texte (nom probable) et sa hauteur, pour choisir la face du nom.
+ */
+export async function readBoxPhotos(photos: Blob[], onProgress: OnProgress = () => {}, timeoutMs = 120000): Promise<{ text: string; title: string; h: number }[]> {
   let worker: TessWorker | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
+  const n = photos.length
   const work = (async () => {
-    const bmp = await createImageBitmap(photo)
-    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height))
-    const c = toCanvas(bmp, bmp.width, bmp.height, Math.round(bmp.width * k))
-    bmp.close?.()
     const { createWorker } = await import('tesseract.js')
-    let pass = 1
+    let label = ''
     worker = await createWorker('fra', 1, {
       logger: (m: { status: string; progress: number }) => {
-        if (m.status === 'recognizing text') onProgress(`Lecture ${pass}/2… ${Math.round(m.progress * 100)} %`, m.progress)
+        if (m.status === 'recognizing text') onProgress(`${label} ${Math.round(m.progress * 100)} %`, m.progress)
         else if (/load|init/i.test(m.status)) onProgress('Préparation du lecteur (1re fois : téléchargement)…', m.progress)
       },
     })
-    await worker.setParameters({ tessedit_pageseg_mode: '11' as never })
-    const da = (await worker.recognize(c, {}, { blocks: true, text: true })).data
-    pass = 2
-    await worker.setParameters({ tessedit_pageseg_mode: '6' as never })
-    const db = (await worker.recognize(c, {}, { blocks: true, text: true })).data
-    c.width = c.height = 0
-    // nom commercial = le plus gros texte de la boîte (hauteur des lettres), hors mentions légales
-    const lines = [...linesOf(da), ...linesOf(db)]
-      .map((l) => ({ text: l.text.replace(/[^\p{L}\p{N} +\-/.,%]/gu, ' ').replace(/\s+/g, ' ').trim(), h: l.y1 - l.y0 }))
-      .filter((l) => /\p{L}{4,}/u.test(l.text) && !/\b(EXP|LOT|FAB|MFG|DATE|PRIX|CODE|BATCH|MANUFACTURED|COMPOSITION|EACH|CHAQUE|TABLETS?|COMPRIM|USAGE|VOIE|STORE|CONSERVER)\b/i.test(l.text))
-    const best = lines.sort((x, y) => y.h - x.h)[0]
-    const title = best ? best.text.split(' ').filter((w) => /\p{L}{2,}|\d/u.test(w)).join(' ').slice(0, 48) : ''
-    return { text: `${da.text}\n${db.text}`, title }
+    const w = worker as TessWorker
+    const out: { text: string; title: string; h: number }[] = []
+    for (let p = 0; p < n; p++) {
+      const bmp = await createImageBitmap(photos[p])
+      const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height))
+      const c = toCanvas(bmp, bmp.width, bmp.height, Math.round(bmp.width * k))
+      bmp.close?.()
+      const face = n > 1 ? `Photo ${p + 1}/${n} · ` : ''
+      label = `${face}lecture 1/2…`
+      await w.setParameters({ tessedit_pageseg_mode: '11' as never })
+      const da = (await w.recognize(c, {}, { blocks: true, text: true })).data
+      label = `${face}lecture 2/2…`
+      await w.setParameters({ tessedit_pageseg_mode: '6' as never })
+      const db = (await w.recognize(c, {}, { blocks: true, text: true })).data
+      c.width = c.height = 0
+      // nom commercial = le plus gros texte de la boîte (hauteur des lettres), hors mentions légales
+      // lignes sûres seulement (un code QR ou un motif est parfois « lu » comme de très grosses lettres)
+      const sure = (d: Data) => (d.blocks ?? []).flatMap((b) => b.paragraphs.flatMap((p) => p.lines))
+        .filter((l) => l.confidence >= 55 && l.words.every((w) => w.confidence >= 40))
+        .map((l) => ({ text: l.text.trim(), y0: l.bbox.y0, y1: l.bbox.y1 }))
+      const lines = [...sure(da), ...sure(db)]
+        .map((l) => ({ text: l.text.replace(/[^\p{L}\p{N} +\-/.,%]/gu, ' ').replace(/\s+/g, ' ').trim(), h: l.y1 - l.y0 }))
+        .filter((l) => /\p{L}{4,}/u.test(l.text) && !/\b(EXP|LOT|FAB|MFG|DATE|PRIX|CODE|BATCH|MANUFACTURED|COMPOSITION|EACH|CHAQUE|TABLETS?|COMPRIM|USAGE|VOIE|STORE|CONSERVER)\b/i.test(l.text))
+      const best = lines.sort((x, y) => y.h - x.h)[0]
+      const title = best ? best.text.split(' ').filter((x) => /\p{L}{2,}|\d/u.test(x)).join(' ').slice(0, 48) : ''
+      out.push({ text: `${da.text}\n${db.text}`, title, h: best?.h ?? 0 })
+    }
+    return out
   })()
   try {
-    return await Promise.race([work, new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), timeoutMs) })])
+    return await Promise.race([work, new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), timeoutMs * Math.max(1, n)) })])
   } finally {
     clearTimeout(timer)
     await (worker as TessWorker | null)?.terminate().catch(() => {})

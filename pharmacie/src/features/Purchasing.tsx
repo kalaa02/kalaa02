@@ -380,7 +380,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
             {missingExpiry > 0 && (
               <div className="mx-4 mb-3 flex flex-wrap items-end gap-2 rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200">
                 <p className="flex-1 min-w-48 text-sm text-slate-600"><CalendarClock className="inline size-4 text-warning mr-1" /> {missingExpiry} ligne(s) sans date de péremption (obligatoire pour valider). Deux dates pour un même produit ? Touchez <Split className="inline size-3.5" /> pour diviser la ligne. Appliquer une même date :</p>
-                <Input type="date" max={maxExpiryISO()} value={bulkExpiry} onChange={(e) => setBulkExpiry(e.target.value)} className="w-44" />
+                <Input type="date" min={todayISO()} max={maxExpiryISO()} value={bulkExpiry} onChange={(e) => setBulkExpiry(e.target.value)} className="w-44" />
                 <Button size="sm" variant="secondary" disabled={!bulkExpiry} onClick={() => setLines((ls) => ls.map((l) => (l.expiryDate ? l : { ...l, expiryDate: bulkExpiry })))}>Aux lignes vides</Button>
               </div>
             )}
@@ -431,7 +431,7 @@ function InvoiceEditor({ inv }: { inv?: Invoice }) {
                             : <span className="text-sm tabular text-slate-600">{p && p.salePriceBase > 0 ? money(Math.round(p.salePriceBase * factorOf(p, l.unit))) : <span className="text-warning">à définir</span>}</span>}
                         </td>
                         <td className="px-2 py-1.5 w-20 text-xs tabular whitespace-nowrap">{sale > 0 && cb > 0 ? <span className={cx('font-semibold', cb >= sale ? 'text-danger' : sale / cb - 1 < 0.15 ? 'text-orange-600' : 'text-success')}>{Math.round((sale / cb - 1) * 100)} %</span> : <span className="text-slate-300">—</span>}</td>
-                        <td className="px-2 py-1.5 w-36"><Input aria-label="Péremption" type="date" max={maxExpiryISO()} value={l.expiryDate} onChange={(e) => up(l.key, { expiryDate: e.target.value })} className={cx(!l.expiryDate && 'ring-red-300')} /></td>
+                        <td className="px-2 py-1.5 w-36"><Input aria-label="Péremption" type="date" min={todayISO()} max={maxExpiryISO()} value={l.expiryDate} onChange={(e) => up(l.key, { expiryDate: e.target.value })} className={cx(!l.expiryDate && 'ring-red-300')} /></td>
                         <td className="px-2 py-1.5 w-28"><Input aria-label="N° de lot" value={l.batchNumber} onChange={(e) => up(l.key, { batchNumber: e.target.value })} className="font-mono" /></td>
                         <td className="px-2 py-1.5 w-28 text-right tabular font-semibold text-navy whitespace-nowrap" title={p ? `${baseOf(l)} u. (${describeQty(p, baseOf(l))}) · achat ${money(cb)}/u.` : undefined}>{money(l.qty * l.unitCost)}</td>
                         <td className="px-1 py-1.5 w-20 whitespace-nowrap text-right">

@@ -7,7 +7,28 @@ const KEY = 'pharmaflow.textSize'
 export const TEXT_SIZES = [85, 92, 100, 110, 120, 135, 150]
 
 export function getTextSize() { const v = Number(localStorage.getItem(KEY)); return TEXT_SIZES.includes(v) ? v : 100 }
-export function applyTextSize(v = getTextSize()) { document.documentElement.style.fontSize = v === 100 ? '' : `${v}%` }
+
+/** Taille adaptée à l'écran : un peu plus petite sur les petits téléphones (≤ 360 px de large),
+ *  un peu plus grande sur les tablettes ; le choix A− / A+ s'applique ensuite par-dessus. */
+export function screenScale(w = window.innerWidth): number {
+  if (w <= 330) return 0.88
+  if (w <= 365) return 0.94
+  if (w <= 480) return 1
+  if (w <= 1024 && matchMedia('(pointer: coarse)').matches) return 1.06
+  return 1
+}
+export function applyTextSize(v = getTextSize()) {
+  const k = Math.round(v * screenScale() * 10) / 10
+  document.documentElement.style.fontSize = k === 100 ? '' : `${k}%`
+}
+let watching = false
+/** Recalcule la taille quand l'écran change (rotation, fenêtre redimensionnée). */
+export function watchScreenSize() {
+  if (watching) return
+  watching = true
+  let t: ReturnType<typeof setTimeout> | undefined
+  window.addEventListener('resize', () => { clearTimeout(t); t = setTimeout(() => applyTextSize(), 150) })
+}
 
 /** Boutons A− / taille / A+ ; `dark` pour la barre latérale foncée. */
 export function TextSizeControl({ dark, className }: { dark?: boolean; className?: string }) {
@@ -20,7 +41,7 @@ export function TextSizeControl({ dark, className }: { dark?: boolean; className
     <div className={cx('flex items-center gap-1', className)} role="group" aria-label="Taille du texte">
       <span className={cx('mr-auto text-xs', dark ? 'text-white/60' : 'text-slate-500')}>Taille du texte</span>
       <button className={cx(btn, 'text-xs')} disabled={i <= 0} onClick={() => set(TEXT_SIZES[i - 1])} aria-label="Réduire le texte" title="Réduire le texte">A−</button>
-      <button className={cx('w-12 rounded-lg text-xs tabular-nums', dark ? 'text-white/70 hover:bg-white/10' : 'text-slate-600')} onClick={() => set(100)} title="Taille normale">{v} %</button>
+      <button className={cx('w-12 rounded-lg text-xs tabular-nums', dark ? 'text-white/70 hover:bg-white/10' : 'text-slate-600')} onClick={() => set(100)} title="Taille normale (adaptée à cet écran)">{v} %</button>
       <button className={cx(btn, 'text-base')} disabled={i >= TEXT_SIZES.length - 1} onClick={() => set(TEXT_SIZES[i + 1])} aria-label="Agrandir le texte" title="Agrandir le texte">A+</button>
     </div>
   )

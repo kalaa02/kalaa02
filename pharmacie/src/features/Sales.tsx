@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { FileSpreadsheet, PencilLine, Receipt, RotateCcw, Undo2, Printer, ShieldAlert, WifiOff } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { FileSpreadsheet, NotebookPen, PencilLine, Receipt, RotateCcw, Undo2, Printer, ShieldAlert, WifiOff } from 'lucide-react'
 import { CorrectSaleModal } from './CorrectSale'
 import { TableImport } from './TableImport'
 import { Badge, Button, Card, Confirm, Empty, Field, Input, Modal, PageHeader, Select, Table, Textarea, cx } from '../components/ui'
@@ -32,7 +32,10 @@ export function Sales() {
   return (
     <div>
       <PageHeader title="Historique des ventes" subtitle="Ventes verrouillées après validation — correction par contre-opération" icon={Receipt}
-        actions={<Button variant="secondary" icon={FileSpreadsheet} onClick={() => setImporting(true)}>Importer Excel</Button>} />
+        actions={<>
+          {can('sale.create') && <Link to="/cahier"><Button variant="secondary" icon={NotebookPen}>Cahier de caisse</Button></Link>}
+          <Button variant="secondary" icon={FileSpreadsheet} onClick={() => setImporting(true)}>Importer Excel</Button>
+        </>} />
       {importing && <TableImport kind="sales" onClose={() => setImporting(false)} />}
       <div className="grid xl:grid-cols-[1fr_420px] gap-6">
         <Card>

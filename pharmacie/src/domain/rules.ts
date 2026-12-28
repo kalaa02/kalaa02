@@ -107,6 +107,13 @@ export const MAX_EXPIRY_YEARS = 7
 export function maxExpiryISO(today = todayISO()): string {
   return `${Number(today.slice(0, 4)) + MAX_EXPIRY_YEARS}${today.slice(4)}`.replace(/-02-29$/, '-02-28')
 }
+/** Message d'erreur si la péremption est déjà passée (aujourd'hui est accepté). */
+export function expiryPast(dateISO: string | undefined, today = todayISO()): string {
+  return dateISO && /^\d{4}-\d{2}-\d{2}$/.test(dateISO) && dateISO < today ? `Date de péremption déjà passée (${dateISO.split('-').reverse().join('/')}) : un produit périmé ne peut pas être entré. Vérifiez la date, ou retirez la boîte du rayon.` : ''
+}
+/** Contrôle complet d'une péremption saisie : ni passée, ni à plus de 7 ans. */
+export const expiryError = (dateISO: string | undefined, today = todayISO()) => expiryPast(dateISO, today) || expiryTooFar(dateISO, today)
+
 /** Message d'erreur si la péremption dépasse aujourd'hui + 7 ans, sinon chaîne vide. */
 export function expiryTooFar(dateISO: string | undefined, today = todayISO()): string {
   return dateISO && dateISO > maxExpiryISO(today) ? `Péremption trop lointaine : au plus ${MAX_EXPIRY_YEARS} ans après aujourd'hui (${maxExpiryISO(today).split('-').reverse().join('/')}). Vérifiez l'année.` : ''
