@@ -19,6 +19,8 @@ export interface User {
   grants?: string[]
   /** Fin des droits supplémentaires (ISO) ; absent = jusqu'à désactivation */
   grantsUntil?: string
+  /** Fiche d'ajout de produit choisie par le Responsable ; absent = selon le rôle */
+  productForm?: 'classic' | 'steps'
 }
 
 export interface ProductUnit {

@@ -246,3 +246,18 @@ describe('état du stock (Excel)', () => {
     expect(old[col('Catégorie')]).toBe(s.categories[0].name)
   })
 })
+
+describe('fiche produit par personne', () => {
+  it('selon le rôle par défaut, puis selon le choix du Responsable', async () => {
+    const { productFormStyle } = await import('../features/productDraft')
+    expect(productFormStyle({ role: 'manager' })).toBe('classic')
+    expect(productFormStyle({ role: 'operator' })).toBe('steps')
+    const { s, ctx } = setup()
+    S.saveUser(s, ctx, { displayName: 'Vendeur', email: 'v@example.org', role: 'operator', productForm: 'classic' })
+    const u = s.users.find((x) => x.email === 'v@example.org')!
+    expect(productFormStyle(u)).toBe('classic')
+    S.saveUser(s, ctx, { displayName: 'Vendeur', email: 'v@example.org', role: 'operator' }, u.id)
+    expect(u.productForm).toBeUndefined()
+    expect(productFormStyle(u)).toBe('steps')
+  })
+})

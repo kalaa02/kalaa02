@@ -1318,16 +1318,18 @@ export function toggleAttendance(s: AppState, ctx: Ctx) {
 }
 
 // ---------- Utilisateurs & paramètres ----------
-export function saveUser(s: AppState, ctx: Ctx, u: { displayName: string; email: string; role: Role }, id?: string) {
+export function saveUser(s: AppState, ctx: Ctx, input: { displayName: string; email: string; role: Role; productForm?: User['productForm'] }, id?: string) {
+  const { productForm, ...u } = input
   authorize(s, ctx, 'users.manage')
   if (!u.displayName.trim() || !/^\S+@\S+\.\S+$/.test(u.email)) throw new DomainError('VALIDATION_ERROR', 'Nom et e-mail valides requis.')
   if (id) {
     const x = s.users.find((y) => y.id === id)!
     Object.assign(x, u)
-    audit(s, ctx, 'user.update', 'user', id, { role: u.role })
+    if (productForm) x.productForm = productForm; else delete x.productForm
+    audit(s, ctx, 'user.update', 'user', id, { role: u.role, productForm: productForm ?? null })
   } else {
     if (s.users.some((y) => normalize(y.email) === normalize(u.email))) throw new DomainError('DUPLICATE_SUSPECTED', 'Cet e-mail existe déjà.')
-    const nu: User = { id: uid('u_'), ...u, active: true, authProvider: 'password', createdAt: ctx.now }
+    const nu: User = { id: uid('u_'), ...u, ...(productForm ? { productForm } : {}), active: true, authProvider: 'password', createdAt: ctx.now }
     s.users.push(nu)
     audit(s, ctx, 'user.create', 'user', nu.id, { role: u.role })
   }

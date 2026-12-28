@@ -1,3 +1,4 @@
+import { productFormStyle } from './productDraft'
 import { useState } from 'react'
 import { Database, Download, KeyRound, RefreshCw, FileSpreadsheet, Pencil, Plus, Power, Rocket, Settings, ShieldCheck, Upload, Users } from 'lucide-react'
 import { Avatar, Badge, Button, Card, CardHeader, Confirm, Field, Input, Modal, PageHeader, Select, Table, Tabs, cx } from '../components/ui'
@@ -39,7 +40,7 @@ function UsersTab() {
         {s.users.map((u) => (
           <tr key={u.id} className={cx(!u.active && 'opacity-50')}>
             <td className="px-4 py-3"><div className="flex items-center gap-3"><Avatar name={u.displayName} /><div><p className="font-medium text-navy">{u.displayName}</p><p className="text-xs text-slate-500">{u.email}</p></div></div></td>
-            <td className="px-4 py-3"><Badge tone={u.role === 'manager' ? 'primary' : 'neutral'}>{u.role === 'manager' ? 'Responsable' : 'Opérateur'}</Badge></td>
+            <td className="px-4 py-3"><Badge tone={u.role === 'manager' ? 'primary' : 'neutral'}>{u.role === 'manager' ? 'Responsable' : 'Opérateur'}</Badge><span className="mt-0.5 block text-[11px] text-slate-400">Fiche produit : {productFormStyle(u) === 'classic' ? 'ancienne' : 'nouvelle'}</span></td>
             <td className="px-4 py-3 text-slate-500">{u.authProvider === 'google' ? 'Google' : 'E-mail'}</td>
             <td className="px-4 py-3"><Badge tone={u.active ? 'success' : 'neutral'} dot>{u.active ? 'Actif' : 'Désactivé'}</Badge></td>
             <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -119,13 +120,20 @@ function GrantsCard() {
 
 function UserModal({ user, onClose }: { user?: User; onClose: () => void }) {
   const me = useStore((x) => x.currentUserId)
-  const [f, setF] = useState({ displayName: user?.displayName ?? '', email: user?.email ?? '', role: (user?.role ?? 'operator') as Role })
+  const [f, setF] = useState({ displayName: user?.displayName ?? '', email: user?.email ?? '', role: (user?.role ?? 'operator') as Role, productForm: user?.productForm })
   return (
     <Modal open onClose={onClose} title={user ? 'Modifier le compte' : 'Nouveau compte'} footer={<><Button variant="secondary" onClick={onClose}>Annuler</Button><Button onClick={() => { if (act((d, c) => saveUser(d, c, f, user?.id), { success: 'Compte enregistré.' }) !== undefined) onClose() }}>Enregistrer</Button></>}>
       <div className="space-y-4">
         <Field label="Nom affiché"><Input value={f.displayName} onChange={(e) => setF({ ...f, displayName: e.target.value })} /></Field>
         <Field label="E-mail"><Input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
         <Field label="Rôle"><Select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value as Role })}><option value="operator">Opérateur</option><option value="manager">Responsable</option></Select></Field>
+        <Field label="Fiche d'ajout de produit" hint={`Actuellement : ${productFormStyle(f) === 'classic' ? 'ancienne fiche, en blocs' : 'nouvelle fiche, champs numérotés'}.`}>
+          <Select value={f.productForm ?? ''} onChange={(e) => setF({ ...f, productForm: (e.target.value || undefined) as User['productForm'] })}>
+            <option value="">Selon le rôle (Responsable : ancienne · Opérateur : nouvelle)</option>
+            <option value="classic">Ancienne fiche (en blocs, cartes de conditionnement)</option>
+            <option value="steps">Nouvelle fiche (champs numérotés 1 à 14)</option>
+          </Select>
+        </Field>
         {!user && <p className="text-xs text-slate-500">À sa première connexion sur cet appareil, la personne tape son e-mail et choisit elle-même son mot de passe.</p>}
         {user && user.id !== me && (
           <div className="rounded-xl ring-1 ring-slate-200 p-3 text-sm flex items-center justify-between gap-3">

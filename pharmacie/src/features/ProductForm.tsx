@@ -1,3 +1,5 @@
+import { DRAFT_KEY, clearProductDraft, productDraft } from './productDraft'
+export { clearProductDraft, productDraft } from './productDraft'
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, Boxes, CalendarClock, Camera, CheckCircle2, ChevronDown, ImagePlus, Lock, Minus, PlusCircle, Plus, ScanText, Settings2, Trash2, X } from 'lucide-react'
@@ -11,7 +13,9 @@ import { guessIngredient, guessSpecialty } from '../domain/molecule'
 import { act, getState, useStore } from '../data/store'
 import { addOpeningStock, findDuplicates, saveCatalogLists, saveCategory, saveProduct, setDiscountPrice, setSellableStock, updateLotInfo, type ProductInput } from '../data/services'
 import { LotInfoModal } from './ProductDetail'
-import { productLabel, useCan } from '../data/selectors'
+import { productLabel, useCan, useMe } from '../data/selectors'
+import { ProductFormClassic } from './ProductFormClassic'
+import { productFormStyle } from './productDraft'
 import { CATEGORY_COLORS, DEFAULT_FORMS, describeQty, isExpired, sellableQty, suggestUnitName, unitTitle, unitWord } from '../domain/rules'
 import { dateFr, money } from '../domain/format'
 import { findByCode, parseGs1, productCode } from '../domain/gs1'
@@ -88,16 +92,8 @@ const N = ({ n, t, req, extra }: { n: number; t: string; req?: boolean; extra?: 
 const int = (v: string) => Math.max(0, parseInt(v.replace(/\D/g, '')) || 0)
 const num = (v: string) => Number(v.replace(/\s/g, '').replace(',', '.')) || 0
 
-// Fiche « nouveau produit » en cours, gardée le temps de la session : si Android ferme l'application
-// (photo, appel, manque de mémoire), la fiche est rouverte telle quelle au retour.
-const DRAFT_KEY = 'pharmaflow.productDraft'
-type Draft = { at: number; f: unknown; price: string; stock: unknown }
-export function productDraft(): Draft | null {
-  try { const d = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null') as Draft | null; return d && Date.now() - d.at < 2 * 3600e3 ? d : null } catch { return null }
-}
-export const clearProductDraft = () => sessionStorage.removeItem(DRAFT_KEY)
 
-export function ProductForm({ product, onClose, onSaved, initialName, initialBarcode }: {
+function ProductFormSteps({ product, onClose, onSaved, initialName, initialBarcode }: {
   product?: Product; onClose: () => void; onSaved?: (id: string, again?: boolean) => void; initialName?: string; initialBarcode?: string
 }) {
   const s = useStore((x) => x)
@@ -532,4 +528,11 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
       {newSup && <SupplierModal onClose={() => setNewSup(false)} onSaved={(id) => up({ supplierId: id })} />}
     </Modal>
   )
+}
+
+type FormProps = Parameters<typeof ProductFormSteps>[0]
+/** Fiche d'ajout/modification : ancienne ou nouvelle selon le choix fait pour la personne connectée (Équipe & réglages). */
+export function ProductForm(props: FormProps) {
+  const me = useMe()
+  return productFormStyle(me) === 'classic' ? <ProductFormClassic {...props} /> : <ProductFormSteps {...props} />
 }
