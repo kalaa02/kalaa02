@@ -63,11 +63,15 @@ export interface Product {
   distinctFrom?: string[]
   /** dernier comptage en rayon (inventaire guidé) */
   lastCountedAt?: string
+  /** spécialité (marque d'origine, souvent européenne) : seuil de groupe à part des génériques */
+  specialty?: boolean
   createdAt: string
   updatedAt: string
 }
 
-export interface Category { id: string; name: string; color: string; /** masquée (les catégories ne sont jamais effacées) */ archived?: boolean }
+export interface Category { id: string; name: string; color: string; /** masquée (les catégories ne sont jamais effacées) */ archived?: boolean
+  /** alerte quand moins de N produits différents de la catégorie sont en stock (0/absent = pas d'alerte) */
+  minInStock?: number }
 
 /** Conditionnement type, réutilisable à la création d'un produit. */
 export interface PackagingPreset {
@@ -365,6 +369,10 @@ export interface Settings {
   marginByCategory?: Record<string, number>
   /** seuil d'alerte automatique = N jours de consommation ; absent = 10 */
   thresholdDays?: number
+  /** seuil d'alerte par groupe « même molécule » (clé moleculeKey → quantité en unités de base) */
+  groupThresholds?: Record<string, number>
+  /** groupes dont le seuil a été saisi à la main (non recalculé automatiquement) */
+  groupManual?: string[]
   /** début de l'inventaire guidé en cours (les produits comptés depuis sont « faits ») */
   stockCountSince?: string
 }

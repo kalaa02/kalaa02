@@ -22,9 +22,17 @@ import { DuplicateWizard } from './DuplicateWizard'
 import { unitTitle, unitWord, describeQty, normalize, unitPrice, discountUnitPrice, todayISO } from '../domain/rules'
 import { money } from '../domain/format'
 import type { Product } from '../domain/types'
-import { downloadCsv } from '../utils/export'
+import { downloadBlob } from '../utils/export'
+import { lastUpdateMap, stockWorkbook } from '../data/stockExport'
+import { dateTimeFr } from '../domain/format'
 
 type Filter = 'all' | 'perime' | 'rupture' | 'peremption' | 'seuil' | 'bientot' | 'surstock' | 'controle' | 'inactif' | 'doublons'
+
+/** Fichier « État du stock » (Excel), partagé sur l'APK, téléchargé sur ordinateur. */
+export async function exportStock(s: ReturnType<typeof getState>) {
+  try { downloadBlob(`etat_du_stock_${new Date().toISOString().slice(0, 10)}.xlsx`, await stockWorkbook(s), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') }
+  catch (e) { console.error(e); toast('Création du fichier impossible.', 'danger') }
+}
 
 export function Products() {
   const s = useStore((x) => x)
@@ -72,6 +80,9 @@ export function Products() {
   const toggle = (id: string) => { const n = new Set(sel); if (n.has(id)) n.delete(id); else n.add(id); setSel(n) }
 
   const live = useMemo(() => s.products.filter((p) => !p.deletedAt), [s.products])
+  // dernière mise à jour : fiche, stock ou vente de chaque produit
+  const lastUp = useMemo(() => lastUpdateMap(s), [s.products, s.movements]) // eslint-disable-line react-hooks/exhaustive-deps
+  const lastAll = useMemo(() => [...lastUp.values()].reduce((a, x) => (x > a ? x : a), ''), [lastUp])
   // Lots encore en stock : périmés (rouge) ou qui périment bientôt (orange), par produit
   const lotState = useMemo(() => {
     const today = todayISO(), limit = todayISO(new Date(Date.now() + s.settings.expiryAlertDays * 86400000))
@@ -127,10 +138,9 @@ export function Products() {
 
   return (
     <div>
-      <PageHeader title="Produits" subtitle={`${counts.all} produits actifs au catalogue`} icon={Package}
+      <PageHeader title="Produits" subtitle={`${counts.all} produits actifs au catalogue${lastAll ? ` · dernière mise à jour le ${dateTimeFr(lastAll)}` : ''}`} icon={Package}
         actions={<>
-          <Button variant="secondary" icon={Download} onClick={() => downloadCsv('catalogue', ['Produit', 'Dosage', 'Forme', 'Catégorie', 'Prix unité (FC)', 'Prix rabais unité (FC)', 'Prix achat unité (FC)', 'Stock vendable', 'Seuil', 'Contrôlé', 'Codes-barres'],
-            list.map((p) => [p.name, p.dosage, p.form, s.categories.find((c) => c.id === p.categoryId)?.name ?? '', p.salePriceBase, p.discountPriceBase ?? '', costs.get(p.id) || '', stock.get(p.id) ?? 0, p.threshold, p.controlled ? 'oui' : 'non', p.barcodes.join(' ')]))}>Exporter</Button>
+          <Button variant="secondary" icon={Download} onClick={() => void exportStock(getState())} title="Fichier Excel : quantités, forme à la vente, PAU, PAT, PVU, PVT, expiration, catégorie, observation, dernière mise à jour">État du stock (Excel)</Button>
           {canReset && <Button variant="secondary" icon={Eraser} onClick={() => setResetting('all')}>Tout le stock à zéro</Button>}
           {can('catalog.edit') && <Button variant="secondary" icon={Tags} onClick={() => setCatalog(true)}>Catégories & conditionnements</Button>}
           {can('catalog.edit') && <Button variant="secondary" icon={FileSpreadsheet} onClick={() => setImporting(true)}>Importer Excel</Button>}
@@ -207,6 +217,7 @@ export function Products() {
                       <div className="min-w-0">
                         <p className={cx('font-medium text-navy flex items-center gap-1.5', editMode && 'hover:underline cursor-pointer')} onClick={() => { if (editMode) nav(`/produits/${p.id}`) }}>{productLabel(p)} {p.controlled && <Lock className="size-3.5 text-violet-500" />}</p>
                         {!editMode && p.activeIngredient && normalize(p.activeIngredient) !== normalize(p.name) && <p className="text-xs text-violet-700">{p.activeIngredient}</p>}
+                        {!editMode && lastUp.get(p.id) && <p className="text-[11px] text-slate-400">Mis à jour le {dateTimeFr(lastUp.get(p.id)!)}</p>}
                         {!editMode && <p className="text-xs text-slate-500">{p.form} · {p.units.map((u) => `${unitTitle(p, u.unitType)}${u.factorToBaseUnit > 1 ? ' ×' + u.factorToBaseUnit : ''}`).join(' / ')}</p>}
                       </div>
                     </div>

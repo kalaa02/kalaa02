@@ -1,3 +1,4 @@
+import { downloadBlob } from './export'
 // Lecture de tableaux : Excel (.xlsx, .xls), OpenDocument (.ods), CSV / texte collé depuis Excel.
 import type { Cell } from '../data/tableImport'
 
@@ -50,5 +51,5 @@ export async function downloadTemplate(fileName: string, headers: string[], rows
   ws['!cols'] = headers.map((h) => ({ wch: Math.max(12, h.length + 2) }))
   const wb = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(wb, ws, 'Données')
-  XLSX.writeFile(wb, fileName)
+  downloadBlob(fileName, XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 }

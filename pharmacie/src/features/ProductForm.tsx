@@ -7,6 +7,7 @@ import { SupplierModal } from './Purchasing'
 import { Button, Field, Input, Modal, Select, cx } from '../components/ui'
 import { CameraScanner } from '../components/CameraScanner'
 import { PhotoCapture } from '../components/PhotoCapture'
+import { guessIngredient, guessSpecialty } from '../domain/molecule'
 import { act, getState, useStore } from '../data/store'
 import { addOpeningStock, findDuplicates, saveCatalogLists, saveCategory, saveProduct, setDiscountPrice, setSellableStock, updateLotInfo, type ProductInput } from '../data/services'
 import { LotInfoModal } from './ProductDetail'
@@ -74,11 +75,11 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   const fresh = () => ({
     name: initialName ?? '', dosage: '', form: forms[0] ?? 'Comprimé', unitName: suggestUnitName(forms[0] ?? 'Comprimé'), categoryId: cats.find((c) => c.name === 'À classer')?.id ?? cats[0]?.id ?? s.categories[0].id,
     threshold: 0, controlled: false, barcodes: [initialBarcode ? productCode(initialBarcode) : ''], aliases: [] as string[],
-    activeIngredient: '', supplierId: '', photo: '',
+    activeIngredient: '', supplierId: '', photo: '', specialty: false,
   })
   const [draft] = useState(() => (!product && !initialName && !initialBarcode ? productDraft() : null))
   const [f, setF] = useState(() => draft ? { ...fresh(), ...(draft.f as object) } as ReturnType<typeof fresh> : product
-    ? { name: product.name, dosage: product.dosage, form: product.form, unitName: product.unitName ?? '', categoryId: product.categoryId, threshold: product.threshold, controlled: product.controlled, barcodes: product.barcodes.length ? [...product.barcodes] : [''], aliases: [...product.aliases], activeIngredient: product.activeIngredient ?? '', supplierId: product.supplierId ?? '', photo: product.photo ?? '' }
+    ? { name: product.name, dosage: product.dosage, form: product.form, unitName: product.unitName ?? '', categoryId: product.categoryId, threshold: product.threshold, controlled: product.controlled, barcodes: product.barcodes.length ? [...product.barcodes] : [''], aliases: [...product.aliases], activeIngredient: product.activeIngredient ?? '', supplierId: product.supplierId ?? '', photo: product.photo ?? '', specialty: !!product.specialty }
     : fresh())
   const [pk, setPk] = useState<PackState>(() => detectPack(product?.units ?? [{ unitType: 'box', factorToBaseUnit: 30, isDefaultSaleUnit: false }, { unitType: 'blister', factorToBaseUnit: 10, isDefaultSaleUnit: true }, { unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: false }]))
   const [defUnit, setDefUnit] = useState<UnitType>(() => (product?.units.find((u) => u.isDefaultSaleUnit) ?? product?.units[0])?.unitType ?? 'blister')
@@ -168,6 +169,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
     const t = setTimeout(() => { const id = suggestCategory(getState(), f.name, f.activeIngredient, product?.id); if (id && id !== f.categoryId) { up({ categoryId: id }); setCatAuto(true) } }, 400)
     return () => clearTimeout(t)
   }, [f.name, f.activeIngredient, catTouched, newCat]) // eslint-disable-line react-hooks/exhaustive-deps
+  const guess = useMemo(() => (f.name.trim().length > 2 ? guessIngredient({ name: f.name, dosage: f.dosage, form: f.form }) : undefined), [f.name, f.dosage, f.form])
   const twins = useMemo(() => sameIngredient(getState(), f.activeIngredient, product?.id), [f.activeIngredient, product?.id])
   const [newSup, setNewSup] = useState(false)
   // Photo de la boîte et lecture du texte (nom, dosage, péremption, lot)
@@ -266,6 +268,9 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
             <Input value={f.activeIngredient} onChange={(e) => up({ activeIngredient: e.target.value })} placeholder="Ex. : Amoxicilline" list="pf-ingredients" />
             <datalist id="pf-ingredients">{[...new Set(s.products.map((x) => x.activeIngredient).filter(Boolean))].map((x) => <option key={x} value={x} />)}</datalist>
             {twins.length > 0 && <p className="mt-1 text-xs text-amber-700">Même principe actif : {twins.map((x) => productLabel(x)).join(', ')}</p>}
+            {!f.activeIngredient.trim() && guess && <button type="button" onClick={() => up({ activeIngredient: guess, specialty: f.specialty || guessSpecialty({ name: f.name }) })} className="mt-1 text-left text-xs font-medium text-primary underline">Proposé : {guess}</button>}
+            <label className="mt-1.5 flex items-center gap-1.5 text-xs text-slate-600" title="Marque d'origine (souvent européenne) : son seuil de molécule est compté à part des génériques">
+              <input type="checkbox" checked={f.specialty} onChange={(e) => up({ specialty: e.target.checked })} className="accent-primary" /> Spécialité (marque d'origine)</label>
           </Field>
           <Field className="min-w-0" label={<span className="flex items-center gap-1.5">Catégorie {catAuto && <span className="rounded-full bg-violet-100 px-1.5 text-[10px] font-medium text-violet-700">proposée</span>}</span>}>
             {newCat === null ? (

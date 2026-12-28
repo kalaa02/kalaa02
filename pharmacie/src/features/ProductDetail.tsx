@@ -87,6 +87,8 @@ export function ProductDetail() {
               </div>
               <h1 className="mt-2 text-3xl font-bold tracking-tight text-navy">{productLabel(p)}</h1>
               <p className="text-slate-500">{p.form} · {p.units.map((u) => `${unitTitle(p, u.unitType)} ${u.factorToBaseUnit > 1 ? '×' + u.factorToBaseUnit : ''}`).join(' / ')}</p>
+              {(() => { const mv = s.movements.find((m) => m.productId === p.id); const at = [p.updatedAt, mv?.createdAt].filter(Boolean).sort().pop(); return at ? <p className="mt-1 text-xs text-slate-500">Dernière mise à jour : {dateTimeFr(at)}{mv && mv.createdAt === at ? ` (${MOVEMENT_LABEL[mv.type] ?? 'mouvement de stock'})` : ' (fiche)'}</p> : null })()}
+              {p.activeIngredient && <p className="mt-1 text-xs text-violet-700">Principe actif : {p.activeIngredient}{p.specialty ? ' · spécialité' : ''} · <Link to="/molecules" className="underline">seuil de la molécule</Link></p>}
               <p className="mt-1 text-xs text-slate-400 font-mono">{p.barcodes.join(' · ')}{p.aliases.length > 0 && <span className="font-sans"> · alias : {p.aliases.join(', ')}</span>}</p>
             </div>
             {can('lot.edit') && !can('catalog.edit') && <Button variant="secondary" icon={CalendarClock} onClick={() => setExpiries(true)}>Péremptions</Button>}
