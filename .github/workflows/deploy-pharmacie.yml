@@ -32,6 +32,15 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+        env:
+          BUILD_ID: ${{ github.sha }}
+      # Mise à jour de l'APK sans réinstaller : la même application en zip + latest.json (lu par src/app/liveUpdate.ts)
+      - name: Paquet de mise à jour pour l'APK
+        run: |
+          cd dist && zip -qr "$RUNNER_TEMP/web.zip" . && cd ..
+          mkdir -p dist/updates
+          mv "$RUNNER_TEMP/web.zip" "dist/updates/web-$GITHUB_SHA.zip"
+          printf '{"version":"%s","url":"https://kalaa02.github.io/kalaa02/updates/web-%s.zip","date":"%s"}\n' "$GITHUB_SHA" "$GITHUB_SHA" "$(date -u +%FT%TZ)" > dist/updates/latest.json
       - uses: actions/upload-pages-artifact@v3
         with:
           path: pharmacie/dist

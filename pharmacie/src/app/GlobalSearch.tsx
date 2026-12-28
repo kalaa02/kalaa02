@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Boxes, CornerDownLeft, FileText, Package, Receipt, Search, Truck, type LucideIcon } from 'lucide-react'
+import { Boxes, CornerDownLeft, PackagePlus, FileText, Package, Receipt, Search, Truck, type LucideIcon } from 'lucide-react'
 import { useStore } from '../data/store'
 import { normalize } from '../domain/rules'
 import { searchProducts } from '../domain/productMatch'
 import { findByCode } from '../domain/gs1'
-import { productLabel, useStockMap } from '../data/selectors'
+import { productLabel, useCan, useStockMap } from '../data/selectors'
 import { dateFr, money } from '../domain/format'
 import { Badge, cx } from '../components/ui'
 
@@ -54,6 +54,7 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
     }
   }, [q, s, stock])
 
+  const canAdd = useCan()('catalog.edit')
   if (!open) return null
   const go = (h: Hit) => { nav(h.to); onClose() }
   let lastGroup = ''
@@ -76,7 +77,11 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
           <kbd className="text-[11px] rounded-md bg-slate-100 px-1.5 py-0.5 text-slate-500">Échap</kbd>
         </div>
         <div className="max-h-[60vh] overflow-y-auto scrollbar-thin p-2">
-          {hits.length === 0 && <p className="text-center text-sm text-slate-500 py-10">Aucun résultat pour « {q} »</p>}
+          {hits.length === 0 && q.trim() && <div className="py-8 text-center">
+            <p className="text-sm text-slate-500">Aucun produit trouvé pour « {q.trim()} »</p>
+            {canAdd && <button type="button" onClick={() => { nav(`/produits?nouveau=${encodeURIComponent(q.trim())}`); onClose() }}
+              className="mt-3 inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-4 text-sm font-medium text-white hover:bg-primary/90"><PackagePlus className="size-4" /> Ajouter « {q.trim()} » au catalogue</button>}
+          </div>}
           {hits.map((h, i) => {
             const header = h.group !== lastGroup ? (lastGroup = h.group) : null
             return (

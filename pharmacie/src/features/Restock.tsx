@@ -6,6 +6,7 @@ import { Badge, Button, Card, Empty, Modal, PageHeader, Select, Table, UrgencyBa
 import { Sparkline } from '../components/charts'
 import { useStore } from '../data/store'
 import { productLabel, purchaseCost, soldQty, useStockMap } from '../data/selectors'
+import { alertGroups, groupThreshold } from '../data/services'
 import { describeQty, factorOf, restockSuggestion } from '../domain/rules'
 import { dateFr, money } from '../domain/format'
 
@@ -17,10 +18,26 @@ export function Restock() {
   const [showAll, setShowAll] = useState(false)
   const [doc, setDoc] = useState(false)
 
+  // Même molécule à plusieurs noms : besoin calculé sur le groupe, proposé sur le nom le plus vendu (puis le moins cher)
+  const groupOf = useMemo(() => {
+    const m = new Map<string, { label: string; st: number; th: number; main: boolean; sug: ReturnType<typeof restockSuggestion> }>()
+    for (const g of alertGroups(s)) {
+      const st = g.products.reduce((a, p) => a + (stock.get(p.id) ?? 0), 0)
+      const sold = g.products.reduce((a, p) => a + soldQty(s, p.id, s.settings.forecastDays), 0)
+      const th = groupThreshold(s, g.key)
+      const sug = restockSuggestion({ stock: st, threshold: th, soldLastPeriod: sold, periodDays: s.settings.forecastDays, coverDays: 30 })
+      const main = [...g.products].sort((a, b) => soldQty(s, b.id, s.settings.forecastDays) - soldQty(s, a.id, s.settings.forecastDays) || (purchaseCost(s, a) || 1e12) - (purchaseCost(s, b) || 1e12))[0]
+      for (const p of g.products) m.set(p.id, { label: g.label, st, th, main: p.id === main.id, sug })
+    }
+    return m
+  }, [s, stock])
+
   const rows = useMemo(() => s.products.filter((p) => p.active).map((p) => {
     const st = stock.get(p.id) ?? 0
     const sold = soldQty(s, p.id, s.settings.forecastDays)
-    const sug = restockSuggestion({ stock: st, threshold: p.threshold, soldLastPeriod: sold, periodDays: s.settings.forecastDays, coverDays: 30 })
+    const grp = groupOf.get(p.id)
+    const own = restockSuggestion({ stock: st, threshold: p.threshold, soldLastPeriod: sold, periodDays: s.settings.forecastDays, coverDays: 30 })
+    const sug = grp ? { ...own, suggested: grp.main ? grp.sug.suggested : 0 } : own
     const box = p.units[0]
     const suggestedBoxes = Math.ceil(sug.suggested / box.factorToBaseUnit)
     // historique de prix d'achat par fournisseur (F-065)
@@ -30,8 +47,8 @@ export function Restock() {
     const best = [...bySup.entries()].sort((a, b) => a[1] - b[1])[0]
     const weekly = Array.from({ length: 6 }, (_, w) => s.sales.filter((x) => { const age = (Date.now() - Date.parse(x.createdAt)) / 86400000; return age >= (5 - w) * 5 && age < (6 - w) * 5 }).reduce((a, x) => a + x.items.filter((i) => i.productId === p.id).reduce((b, i) => b + i.baseQty, 0), 0))
     const refCost = purchaseCost(s, p)
-    return { p, st, sold, ...sug, box, suggestedBoxes, bySup, best, weekly, refCost }
-  }).sort((a, b) => b.suggested - a.suggested || (a.daysLeft ?? 999) - (b.daysLeft ?? 999)), [s, stock])
+    return { p, st, sold, ...sug, box, suggestedBoxes, bySup, best, weekly, refCost, grp }
+  }).sort((a, b) => b.suggested - a.suggested || (a.daysLeft ?? 999) - (b.daysLeft ?? 999)), [s, stock, groupOf])
 
   const list = showAll ? rows : rows.filter((r) => r.suggested > 0)
   const chosen = rows.filter((r) => (qty[r.p.id] ?? r.suggestedBoxes) > 0 && (showAll ? qty[r.p.id] !== undefined || r.suggested > 0 : r.suggested > 0))
@@ -61,7 +78,8 @@ export function Restock() {
               const val = qty[r.p.id] ?? r.suggestedBoxes
               return (
                 <tr key={r.p.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-3"><Link to={`/produits/${r.p.id}`} className="font-medium text-navy hover:text-primary">{productLabel(r.p)}</Link><p className="text-xs text-slate-500">seuil {r.p.threshold} u.</p></td>
+                  <td className="px-4 py-3"><Link to={`/produits/${r.p.id}`} className="font-medium text-navy hover:text-primary">{productLabel(r.p)}</Link><p className="text-xs text-slate-500">seuil {r.p.threshold} u.</p>
+                    {r.grp && <p className="mt-0.5 text-xs text-violet-700" title="Besoin calculé sur toute la molécule">Molécule {r.grp.label} : {r.grp.st} u. au total, seuil {r.grp.th}{r.grp.main ? '' : ' — commandé sous un autre nom'}</p>}</td>
                   <td className="px-4 py-3"><UrgencyBadge kind={stockLevel(r.st, r.p.threshold)}>{r.st} u.</UrgencyBadge></td>
                   <td className="px-4 py-3"><Sparkline values={r.weekly} /></td>
                   <td className="px-4 py-3 tabular text-slate-600">{r.dailyAvg.toFixed(1)}</td>

@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App'
 import { getState } from './data/store'
+import { applyTextSize } from './app/textSize'
+
+applyTextSize()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -12,6 +15,9 @@ createRoot(document.getElementById('root')!).render(
 
 // Appareil synchronisé : reprise de la synchronisation en ligne (chargée à la demande)
 if (getState().cloud?.connected) import('./data/cloud').then((m) => m.resume()).catch((e) => console.error(e))
+
+// Application Android : mise à jour sans réinstaller l'APK
+import('./app/liveUpdate').then((m) => m.initLiveUpdate()).catch(() => {})
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {

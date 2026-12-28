@@ -1,3 +1,4 @@
+import { guessIngredient, guessSpecialty } from '../domain/molecule'
 import { findByCode } from '../domain/gs1'
 // Import de tableaux (Excel, CSV, copier-coller) : produits, ventes, factures fournisseurs, dépenses.
 // 1. on repère la ligne d'en-tête et on associe les colonnes aux champs (modifiable par l'utilisateur) ;
@@ -526,7 +527,7 @@ export function applyImport(s: AppState, ctx: Ctx, kind: TableKind, rows: Previe
           name, dosage: cellText(v.dosage), form: cellText(v.form) || FORM_LABEL[info.form] || guessForm(name), categoryId: catByName(cellText(v.category)),
           salePriceBase: saleBase, threshold: Math.max(0, parseAmount(v.threshold) || 0) * def.factorToBaseUnit,
           controlled: false, barcodes: code && !s.products.some((x) => x.barcodes.includes(code)) ? [code] : [], aliases: [], units,
-          unitName: fromName?.unitName, activeIngredient: info.ingredient,
+          unitName: fromName?.unitName, activeIngredient: guessIngredient({ name, dosage: cellText(v.dosage), form: '' }), specialty: guessSpecialty({ name }) || undefined,
         })
         createdHere.set(sameKey, p)
         res.created++

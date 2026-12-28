@@ -1,5 +1,6 @@
 // Import de factures fournisseurs transcrites (fichier JSON « pharmaflow-invoices/1 »).
 // Les factures arrivent en BROUILLON : rien n'entre en stock avant validation humaine (RG-014).
+import { guessIngredient, guessSpecialty } from '../domain/molecule'
 import type { AppState, Product, UnitType } from '../domain/types'
 import { analyzeName, findSimilarProduct, FORM_LABEL, priceWithMargin, unitsFromName, type NameInfo } from '../domain/productMatch'
 import { suggestCategory } from '../domain/productAssist'
@@ -113,7 +114,7 @@ export function importInvoices(s: AppState, ctx: Ctx, f: ImportFile, locationId:
         const { units, unitName } = l.unit === 'largest' ? unitsFromName(info) : { units: [{ unitType: 'box' as const, factorToBaseUnit: 1, isDefaultSaleUnit: true }], unitName: undefined }
         p = {
           id: uid('p_'), name: l.name.trim(), dosage: '', form: FORM_LABEL[info.form] ?? guessForm(l.name), categoryId: suggested || catId!, salePriceBase: 0, threshold: 0,
-          controlled, barcodes: [], aliases: [], units, unitName, activeIngredient: info.ingredient, supplierId: sup.id,
+          controlled, barcodes: [], aliases: [], units, unitName, activeIngredient: guessIngredient({ name: l.name, dosage: '', form: '' }), specialty: guessSpecialty({ name: l.name }) || undefined, supplierId: sup.id,
           active: true, createdAt: ctx.now, updatedAt: ctx.now,
         }
         s.products.push(p); products++

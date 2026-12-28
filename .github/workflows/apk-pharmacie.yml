@@ -48,6 +48,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+        env:
+          BUILD_ID: ${{ github.sha }}
       - run: npx cap sync android
       - name: APK signé
         working-directory: pharmacie/android

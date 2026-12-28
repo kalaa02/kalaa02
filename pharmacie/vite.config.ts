@@ -7,7 +7,7 @@ const version = new Date().toLocaleString('fr-FR', { timeZone: 'Africa/Lubumbash
 
 export default defineConfig({
   base: './',
-  define: { __APP_VERSION__: JSON.stringify(version) },
+  define: { __APP_VERSION__: JSON.stringify(version), __BUILD_ID__: JSON.stringify(process.env.BUILD_ID || `dev-${Date.now()}`) },
   plugins: [react(), tailwindcss()],
   test: { environment: 'node' },
 } as never)

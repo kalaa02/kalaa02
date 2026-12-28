@@ -8,6 +8,7 @@ import { DomainError, UNIT_LABEL, UNIT_LABEL_PLURAL, allocateFEFO, dayOf, isExpi
 import { uid } from '../domain/format'
 import { codeKey, findByCode, productCode } from '../domain/gs1'
 import { priceWithMargin } from '../domain/productMatch'
+import { moleculeGroups, type MoleculeGroup } from '../domain/molecule'
 
 export interface Ctx { actor: User; now: string; online: boolean }
 
@@ -115,6 +116,8 @@ export interface ProductInput {
   name: string; dosage: string; form: string; categoryId: string; salePriceBase: number; threshold: number
   controlled: boolean; barcodes: string[]; aliases: string[]; unitName?: string
   activeIngredient?: string; supplierId?: string; photo?: string
+  /** spécialité (marque d'origine) : seuil de molécule à part des génériques */
+  specialty?: boolean
   units: { unitType: UnitType; factorToBaseUnit: number; isDefaultSaleUnit: boolean }[]
 }
 
@@ -334,6 +337,16 @@ export function saveCatalogLists(s: AppState, ctx: Ctx, a: { forms?: string[]; p
 }
 
 /** Associe un code-barres scanné à un produit existant. */
+/** Photo du produit seule (bouton « Ajouter une photo » de la liste). */
+export function setProductPhoto(s: AppState, ctx: Ctx, productId: string, photo: string) {
+  authorize(s, ctx, 'catalog.edit')
+  const p = getProduct(s, productId)
+  p.photo = photo || undefined
+  p.updatedAt = ctx.now
+  audit(s, ctx, 'product.photo', 'product', p.id, { removed: !photo })
+  return true
+}
+
 export function addBarcode(s: AppState, ctx: Ctx, productId: string, code: string) {
   authorize(s, ctx, 'catalog.edit')
   const c = productCode(code)
@@ -1204,7 +1217,24 @@ export function refreshAlerts(s: AppState, ctx: Ctx) {
   const active = new Set<string>()
   const push = (n: Parameters<typeof notify>[2]) => { active.add(n.key); notify(s, ctx, n) }
   const received = new Set(s.lots.map((l) => l.productId))
+  // Même molécule (plusieurs noms, seuil de groupe) : une seule alerte sur le stock total du groupe
+  const grouped = new Set<string>()
+  for (const g of alertGroups(s)) {
+    if (!g.products.some((p) => received.has(p.id))) continue
+    g.products.forEach((p) => grouped.add(p.id))
+    const q = groupQty(s, g, today), th = groupThreshold(s, g.key)
+    const names = g.products.map((p) => p.name).join(', ')
+    if (q <= 0) push({ key: `goos:${g.key}`, type: 'out_of_stock', severity: 'danger', entityType: 'molecule', entityId: g.key, title: 'Rupture de la molécule', body: `${g.label} : plus aucun stock (${names}).` })
+    else if (q <= th) push({ key: `glow:${g.key}`, type: 'low_stock', severity: 'warning', entityType: 'molecule', entityId: g.key, title: 'Molécule sous le seuil', body: `${g.label} : ${q} unités au total (seuil ${th}) — ${names}.` })
+  }
+  // Catégorie : moins de N produits différents en stock
+  for (const c of s.categories) {
+    if (!(c.minInStock && c.minInStock > 0) || c.archived) continue
+    const n = categoryInStock(s, c.id, today)
+    if (n < c.minInStock) push({ key: `cat:${c.id}`, type: 'low_stock', severity: 'warning', entityType: 'category', entityId: c.id, title: 'Catégorie peu fournie', body: `${c.name} : ${n} produit(s) en stock (minimum ${c.minInStock}).` })
+  }
   for (const p of s.products.filter((x) => x.active)) {
+    if (grouped.has(p.id)) continue
     const q = sellableQty(p.id, s.balances, s.lots, undefined, today)
     // Un produit jamais reçu (ex. créé par import, facture encore en brouillon) n'est pas « en rupture ».
     if (!received.has(p.id)) continue
@@ -1257,8 +1287,15 @@ export function createRequisitionNotice(s: AppState, ctx: Ctx) {
   if (s.notifications.some((n) => n.key === key)) return undefined
   const received = new Set(s.lots.map((l) => l.productId))
   let out = 0, low = 0
+  const grouped = new Set<string>()
+  for (const g of alertGroups(s)) {
+    if (!g.products.some((p) => received.has(p.id))) continue
+    g.products.forEach((p) => grouped.add(p.id))
+    const q = groupQty(s, g, today)
+    if (q <= 0) out++; else if (q <= groupThreshold(s, g.key)) low++
+  }
   for (const p of s.products) {
-    if (!p.active || p.deletedAt || !received.has(p.id)) continue
+    if (!p.active || p.deletedAt || !received.has(p.id) || grouped.has(p.id)) continue
     const q = sellableQty(p.id, s.balances, s.lots, undefined, today)
     if (q <= 0) out++; else if (q <= p.threshold) low++
   }
@@ -1281,16 +1318,18 @@ export function toggleAttendance(s: AppState, ctx: Ctx) {
 }
 
 // ---------- Utilisateurs & paramètres ----------
-export function saveUser(s: AppState, ctx: Ctx, u: { displayName: string; email: string; role: Role }, id?: string) {
+export function saveUser(s: AppState, ctx: Ctx, input: { displayName: string; email: string; role: Role; productForm?: User['productForm'] }, id?: string) {
+  const { productForm, ...u } = input
   authorize(s, ctx, 'users.manage')
   if (!u.displayName.trim() || !/^\S+@\S+\.\S+$/.test(u.email)) throw new DomainError('VALIDATION_ERROR', 'Nom et e-mail valides requis.')
   if (id) {
     const x = s.users.find((y) => y.id === id)!
     Object.assign(x, u)
-    audit(s, ctx, 'user.update', 'user', id, { role: u.role })
+    if (productForm) x.productForm = productForm; else delete x.productForm
+    audit(s, ctx, 'user.update', 'user', id, { role: u.role, productForm: productForm ?? null })
   } else {
     if (s.users.some((y) => normalize(y.email) === normalize(u.email))) throw new DomainError('DUPLICATE_SUSPECTED', 'Cet e-mail existe déjà.')
-    const nu: User = { id: uid('u_'), ...u, active: true, authProvider: 'password', createdAt: ctx.now }
+    const nu: User = { id: uid('u_'), ...u, ...(productForm ? { productForm } : {}), active: true, authProvider: 'password', createdAt: ctx.now }
     s.users.push(nu)
     audit(s, ctx, 'user.create', 'user', nu.id, { role: u.role })
   }
@@ -1493,9 +1532,28 @@ export function applyAutoThresholds(s: AppState, ctx: Ctx, a: { days: number; on
     const th = Math.max(f, Math.ceil((rate * a.days) / f) * f)
     if (th !== p.threshold) { p.threshold = th; p.updatedAt = ctx.now; n++ }
   }
+  const ng = applyGroupThresholds(s, ctx, a.days)
   if (s.settings.thresholdDays !== a.days) s.settings.thresholdDays = a.days
-  audit(s, ctx, 'product.auto_threshold', 'product', '*', { days: a.days, changed: n })
-  return n
+  audit(s, ctx, 'product.auto_threshold', 'product', '*', { days: a.days, changed: n, groups: ng })
+  return n + ng
+}
+
+/** Seuils des molécules à plusieurs noms : consommation du groupe entier × N jours, sauf seuils saisis à la main. */
+export function applyGroupThresholds(s: AppState, ctx: Ctx, days: number): number {
+  authorize(s, ctx, 'catalog.edit')
+  const manual = new Set(s.settings.groupManual ?? [])
+  const gth = { ...(s.settings.groupThresholds ?? {}) }
+  let ng = 0
+  for (const g of moleculeGroups(s.products)) {
+    if (g.products.length < 2 || manual.has(g.key)) continue
+    const rate = g.products.reduce((x, p) => x + dailyConsumption(s, p.id), 0)
+    if (!(rate > 0)) continue
+    const f = Math.min(...g.products.map((p) => (p.units.find((u) => u.isDefaultSaleUnit) ?? p.units[0]).factorToBaseUnit))
+    const th = Math.max(f, Math.ceil((rate * days) / f) * f)
+    if (gth[g.key] !== th) { gth[g.key] = th; ng++ }
+  }
+  s.settings.groupThresholds = gth
+  return ng
 }
 
 /** Marge applicable à un produit : catégorie, sinon forme, sinon marge par défaut. */
@@ -1534,4 +1592,68 @@ export function markDistinct(s: AppState, ctx: Ctx, ids: string[]) {
     p.distinctFrom = [...new Set([...(p.distinctFrom ?? []), ...others])]
     p.updatedAt = ctx.now
   }
+}
+
+// ---------- Même molécule (principe actif + dosage + forme) ----------
+/** Seuil d'un groupe de molécule (0 = pas de seuil de groupe). */
+export const groupThreshold = (s: AppState, key: string) => s.settings.groupThresholds?.[key] ?? 0
+/** Groupes surveillés : au moins deux noms et un seuil de groupe. */
+export function alertGroups(s: AppState): MoleculeGroup[] {
+  return moleculeGroups(s.products).filter((g) => g.products.length >= 2 && groupThreshold(s, g.key) > 0)
+}
+/** Stock vendable total d'un groupe (unités de base). */
+export function groupQty(s: AppState, g: MoleculeGroup, today = todayISO()): number {
+  return g.products.reduce((a, p) => a + sellableQty(p.id, s.balances, s.lots, undefined, today), 0)
+}
+/** Nombre de produits différents en stock dans une catégorie (une molécule à plusieurs noms compte une fois). */
+export function categoryInStock(s: AppState, categoryId: string, today = todayISO()): number {
+  const keys = new Set<string>()
+  for (const g of moleculeGroups(s.products.filter((p) => p.categoryId === categoryId))) if (groupQty(s, g, today) > 0) keys.add(g.key)
+  const inGroup = new Set(moleculeGroups(s.products.filter((p) => p.categoryId === categoryId)).flatMap((g) => g.products.map((p) => p.id)))
+  let n = keys.size
+  for (const p of s.products) if (p.categoryId === categoryId && p.active && !p.deletedAt && !inGroup.has(p.id) && sellableQty(p.id, s.balances, s.lots, undefined, today) > 0) n++
+  return n
+}
+
+/** Principe actif et spécialité/générique de plusieurs produits (confirmation des propositions). */
+export function setIngredients(s: AppState, ctx: Ctx, items: { productId: string; ingredient: string; specialty: boolean }[]) {
+  authorize(s, ctx, 'catalog.edit')
+  let n = 0
+  for (const it of items) {
+    const p = getProduct(s, it.productId)
+    const ing = it.ingredient.trim() || undefined
+    if (p.activeIngredient === ing && p.specialty === it.specialty) continue
+    p.activeIngredient = ing
+    p.specialty = it.specialty
+    p.updatedAt = ctx.now
+    n++
+  }
+  audit(s, ctx, 'product.ingredients', 'product', '*', { changed: n })
+  return n
+}
+
+/** Seuil d'un groupe saisi à la main (unités de base) ; `null` = revenir au calcul automatique. */
+export function setGroupThreshold(s: AppState, ctx: Ctx, key: string, base: number | null) {
+  authorize(s, ctx, 'catalog.edit')
+  const manual = new Set(s.settings.groupManual ?? [])
+  const th = { ...(s.settings.groupThresholds ?? {}) }
+  if (base === null) manual.delete(key)
+  else {
+    if (!(base >= 0)) throw new DomainError('VALIDATION_ERROR', 'Seuil invalide.')
+    th[key] = Math.round(base); manual.add(key)
+  }
+  s.settings.groupThresholds = th
+  s.settings.groupManual = [...manual]
+  audit(s, ctx, 'molecule.threshold', 'molecule', key, { base })
+  return true
+}
+
+/** Minimum de produits différents en stock pour une catégorie (0 = pas d'alerte). */
+export function setCategoryMin(s: AppState, ctx: Ctx, categoryId: string, min: number) {
+  authorize(s, ctx, 'catalog.edit')
+  const c = s.categories.find((x) => x.id === categoryId)
+  if (!c) throw new DomainError('NOT_FOUND', 'Catégorie introuvable.')
+  c.minInStock = min > 0 ? Math.round(min) : undefined
+  audit(s, ctx, 'category.min', 'category', c.id, { min })
+  return true
 }

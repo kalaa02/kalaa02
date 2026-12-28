@@ -1,3 +1,4 @@
+import { Molecules } from './features/Molecules'
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { Layout } from './app/Layout'
 import { useStore } from './data/store'
@@ -37,6 +38,7 @@ export default function App() {
           <Route path="cahier" element={<Journal />} />
           <Route path="produits" element={<Products />} />
           <Route path="produits/:id" element={<ProductDetail />} />
+          <Route path="molecules" element={<Molecules />} />
           <Route path="stock" element={<Stock />} />
           <Route path="achats" element={<Purchasing />} />
           <Route path="achats/:id" element={<InvoicePage />} />

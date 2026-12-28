@@ -167,3 +167,97 @@ describe('inventaire guidé, seuils automatiques, marges', () => {
     expect(duplicateGroups(s.products.filter((p) => !p.deletedAt)).has(a.id)).toBe(false)
   })
 })
+
+describe('seuil par molécule', () => {
+  const units = [{ unitType: 'box' as const, factorToBaseUnit: 100, isDefaultSaleUnit: false }, { unitType: 'blister' as const, factorToBaseUnit: 10, isDefaultSaleUnit: true }, { unitType: 'unit' as const, factorToBaseUnit: 1, isDefaultSaleUnit: false }]
+  const mk = (s: ReturnType<typeof setup>['s'], ctx: S.Ctx, name: string, extra: Partial<S.ProductInput> = {}) =>
+    S.saveProduct(s, ctx, { name, dosage: '', form: 'Comprimé', categoryId: s.categories[0].id, salePriceBase: 100, threshold: 0, controlled: false, barcodes: [], aliases: [], units, ...extra })
+  it('principe actif proposé : marque connue, DCI mal écrite, entre parenthèses ; spécialité « (EUROP) »', async () => {
+    const { guessIngredient, guessSpecialty } = await import('../domain/molecule')
+    const g = (name: string) => guessIngredient({ name, dosage: '', form: '' })
+    expect(g('C-XONE 1G INJ B/1 AMP')).toBe('Ceftriaxone')
+    expect(g('ERYTHROMICIN 250MG 10*10 CES')).toBe('Érythromycine')
+    expect(g('TANZOL (ALBENDAZOL) 400MG B/20 CES')).toBe('Albendazole')
+    expect(g('PENI-V 250MG 10x10 CES')).toBe('Phénoxyméthylpénicilline')
+    expect(g('VITAMINE SIROP (PHATKIN)')).toBeUndefined()
+    expect(g('SERINGUE 5 CC B-100 PCE')).toBeUndefined()
+    expect(guessSpecialty({ name: 'CLAMOXYL 500MG B/12CAPS (EUROP)' })).toBe(true)
+    expect(guessSpecialty({ name: 'AMOXY 500MG 10 X 10 CAPS' })).toBe(false)
+  })
+  it('groupe = molécule + dosage + forme ; spécialité à part ; alerte sur le total du groupe seulement', async () => {
+    const { moleculeGroups } = await import('../domain/molecule')
+    const { s, ctx, loc } = setup()
+    const a = mk(s, ctx, 'Amoxy 500mg', { activeIngredient: 'Amoxicilline', form: 'Gélule' })
+    const b = mk(s, ctx, 'Amoxicilline 500 mg', { activeIngredient: 'Amoxicilline', form: 'Gélule' })
+    const c = mk(s, ctx, 'Clamoxyl 500mg', { activeIngredient: 'Amoxicilline', form: 'Gélule', specialty: true })
+    mk(s, ctx, 'Amoxy 250mg', { activeIngredient: 'Amoxicilline', form: 'Gélule' })
+    const groups = moleculeGroups(s.products)
+    const big = groups.find((g) => g.products.length === 2)!
+    expect(big.products.map((p) => p.id).sort()).toEqual([a.id, b.id].sort())
+    expect(groups.find((g) => g.products.some((p) => p.id === c.id))!.products).toHaveLength(1)
+    // stock : 30 + 0 ; seuil individuel de b dépassé mais groupe suffisant
+    S.addOpeningStock(s, ctx, { productId: a.id, quantityBase: 300, expiryDate: '2030-01-31', purchasePriceBase: 0, locationId: loc })
+    S.addOpeningStock(s, ctx, { productId: b.id, quantityBase: 10, expiryDate: '2030-01-31', purchasePriceBase: 0, locationId: loc })
+    s.products.find((p) => p.id === b.id)!.threshold = 50
+    S.setGroupThreshold(s, ctx, big.key, 200)
+    S.refreshAlerts(s, ctx)
+    expect(s.notifications.some((n) => n.key === `low:${b.id}`)).toBe(false)
+    expect(s.notifications.some((n) => n.key === `glow:${big.key}`)).toBe(false)
+    S.setGroupThreshold(s, ctx, big.key, 400)
+    S.refreshAlerts(s, ctx)
+    expect(s.notifications.find((n) => n.key === `glow:${big.key}`)?.body).toMatch(/310 unités au total \(seuil 400\)/)
+    // seuil manuel non écrasé par le calcul automatique ; retour à l'auto
+    expect(S.applyGroupThresholds(s, ctx, 10)).toBe(0)
+    expect(S.groupThreshold(s, big.key)).toBe(400)
+    S.setGroupThreshold(s, ctx, big.key, null)
+    expect(s.settings.groupManual).not.toContain(big.key)
+  })
+  it('catégorie : minimum de produits différents en stock', () => {
+    const { s, ctx, loc } = setup()
+    const cat = s.categories[0].id
+    const a = mk(s, ctx, 'Quinine 500mg', { activeIngredient: 'Quinine' })
+    mk(s, ctx, 'Quinine 500 mg cp', { activeIngredient: 'Quinine' })
+    S.addOpeningStock(s, ctx, { productId: a.id, quantityBase: 10, expiryDate: '2030-01-31', purchasePriceBase: 0, locationId: loc })
+    const before = S.categoryInStock(s, cat)
+    S.setCategoryMin(s, ctx, cat, before + 1)
+    S.refreshAlerts(s, ctx)
+    expect(s.notifications.some((n) => n.key === `cat:${cat}`)).toBe(true)
+  })
+})
+
+describe('état du stock (Excel)', () => {
+  it('une ligne par lot : quantité en unité de vente, PAU/PAT/PVU/PVT, expiration, observation, dernière mise à jour', async () => {
+    const { stockRows, STOCK_HEADERS } = await import('../data/stockExport')
+    const { s, ctx, loc } = setup()
+    const units = [{ unitType: 'box' as const, factorToBaseUnit: 100, isDefaultSaleUnit: false }, { unitType: 'blister' as const, factorToBaseUnit: 10, isDefaultSaleUnit: true }, { unitType: 'unit' as const, factorToBaseUnit: 1, isDefaultSaleUnit: false }]
+    const p = S.saveProduct(s, ctx, { name: 'Paracétamol', dosage: '500 mg', form: 'Comprimé', categoryId: s.categories[0].id, salePriceBase: 20, threshold: 0, controlled: false, barcodes: [], aliases: [], units })
+    S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 250, expiryDate: '2000-01-31', purchasePriceBase: 12, locationId: loc })
+    S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 100, expiryDate: '2030-01-31', purchasePriceBase: 15, locationId: loc })
+    const rows = stockRows(s).rows.filter((r) => r[1] === 'Paracétamol 500 mg')
+    const col = (h: string) => STOCK_HEADERS.indexOf(h)
+    expect(rows).toHaveLength(2)
+    const [old, fresh] = rows
+    expect(old[col('Quantité')]).toBe(25)
+    expect(old[col('Forme à la vente')]).toBe('plaquette de 10 comprimés')
+    expect([old[col('PAU (FC)')], old[col('PAT (FC)')], old[col('PVU (FC)')], old[col('PVT (FC)')]]).toEqual([120, 3000, 200, 5000])
+    expect(String(old[col('Observation')])).toMatch(/Périmé/)
+    expect(fresh[col('PAU (FC)')]).toBe(150)
+    expect(old[col('Dernière mise à jour')]).toBeInstanceOf(Date)
+    expect(old[col('Catégorie')]).toBe(s.categories[0].name)
+  })
+})
+
+describe('fiche produit par personne', () => {
+  it('selon le rôle par défaut, puis selon le choix du Responsable', async () => {
+    const { productFormStyle } = await import('../features/productDraft')
+    expect(productFormStyle({ role: 'manager' })).toBe('classic')
+    expect(productFormStyle({ role: 'operator' })).toBe('steps')
+    const { s, ctx } = setup()
+    S.saveUser(s, ctx, { displayName: 'Vendeur', email: 'v@example.org', role: 'operator', productForm: 'classic' })
+    const u = s.users.find((x) => x.email === 'v@example.org')!
+    expect(productFormStyle(u)).toBe('classic')
+    S.saveUser(s, ctx, { displayName: 'Vendeur', email: 'v@example.org', role: 'operator' }, u.id)
+    expect(u.productForm).toBeUndefined()
+    expect(productFormStyle(u)).toBe('steps')
+  })
+})

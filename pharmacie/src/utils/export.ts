@@ -1,6 +1,25 @@
 // Exports CSV (ouvrables dans Excel, séparateur « ; », BOM UTF-8) et téléchargement de fichiers.
 export function downloadBlob(name: string, content: BlobPart, type: string) {
-  const url = URL.createObjectURL(new Blob([content], { type }))
+  const blob = new Blob([content], { type })
+  // Application Android : le téléchargement direct n'existe pas dans la vue web → fichier enregistré puis partagé
+  void (async () => {
+    try {
+      const { Capacitor } = await import('@capacitor/core')
+      if (Capacitor.isNativePlatform()) { await shareNative(name, blob); return }
+    } catch (e) { console.warn('partage', e) }
+    webDownload(name, blob)
+  })()
+}
+
+async function shareNative(name: string, blob: Blob) {
+  const [{ Filesystem, Directory }, { Share }] = await Promise.all([import('@capacitor/filesystem'), import('@capacitor/share')])
+  const data = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] ?? ''); r.onerror = () => rej(r.error); r.readAsDataURL(blob) })
+  const { uri } = await Filesystem.writeFile({ path: name, data, directory: Directory.Cache })
+  await Share.share({ title: name, files: [uri], dialogTitle: 'Enregistrer ou envoyer le fichier' })
+}
+
+function webDownload(name: string, blob: Blob) {
+  const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
   a.download = name
