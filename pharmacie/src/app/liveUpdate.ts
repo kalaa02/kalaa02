@@ -11,6 +11,11 @@ interface Latest { version: string; url: string; date?: string }
 
 let busy = false
 let pending: { id: string; version: string } | null = null
+/** Nouvelle version téléchargée, prête à être appliquée (pour la bannière). */
+export const updateReady = () => !!pending
+export const UPDATE_READY_EVENT = 'pharmaflow:update-ready'
+// Caisse avec un panier en cours : on n'interrompt pas la vente
+const busyScreen = () => location.hash.startsWith('#/vente')
 
 async function updater() {
   const { Capacitor } = await import('@capacitor/core')
@@ -24,7 +29,13 @@ export async function initLiveUpdate() {
   if (!up) return
   await up.notifyAppReady().catch(() => {})
   void checkLiveUpdate(false)
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void checkLiveUpdate(false) })
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void checkLiveUpdate(false)
+    // Android ferme rarement l'application : la version téléchargée est appliquée quand elle passe en arrière-plan
+    else if (pending && !busyScreen()) void applyNow()
+  })
+  // application restée ouverte toute la journée : nouvelle vérification toutes les 30 minutes
+  setInterval(() => { if (document.visibilityState === 'visible') void checkLiveUpdate(false) }, 30 * 60e3)
 }
 
 /** Cherche, télécharge et prépare une mise à jour. `manual` : messages même s'il n'y a rien de nouveau. */
@@ -43,7 +54,8 @@ export async function checkLiveUpdate(manual: boolean): Promise<boolean> {
     const b = ready ?? await up.download({ url: latest.url, version: latest.version })
     await up.next({ id: b.id })
     pending = { id: b.id, version: latest.version }
-    toast(manual ? 'Mise à jour téléchargée : redémarrage…' : 'Mise à jour téléchargée : elle s’appliquera au prochain démarrage (ou Équipe & réglages → Rechercher une mise à jour).', 'info')
+    window.dispatchEvent(new Event(UPDATE_READY_EVENT))
+    if (manual) toast('Mise à jour téléchargée : redémarrage…', 'info')
     if (manual) setTimeout(applyNow, 800)
     return true
   } catch {

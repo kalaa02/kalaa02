@@ -201,6 +201,7 @@ export function Layout() {
             {pending > 0 && <Badge tone="warning" className="ml-auto"><RefreshCcw className="size-3" /> {pending} en attente</Badge>}
           </div>
         )}
+        <UpdateBanner />
         <main className="flex-1 overflow-y-auto scrollbar-thin">
           <div className="mx-auto max-w-[1400px] p-4 sm:p-6 lg:p-8 pb-[calc(7rem+env(safe-area-inset-bottom))] lg:pb-10">
             {showTabs && (
@@ -278,3 +279,22 @@ function Toasts() {
   )
 }
 
+
+/** Bandeau « nouvelle version prête » (application Android) : appliquée d'un geste, ou toute seule à la mise en arrière-plan. */
+function UpdateBanner() {
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    const on = () => setReady(true)
+    window.addEventListener('pharmaflow:update-ready', on)
+    import('./liveUpdate').then((m) => { if (m.updateReady()) setReady(true) }).catch(() => {})
+    return () => window.removeEventListener('pharmaflow:update-ready', on)
+  }, [])
+  if (!ready) return null
+  return (
+    <div className="flex items-center gap-3 bg-primary px-4 py-2 text-sm text-white">
+      <RefreshCcw className="size-4 shrink-0" />
+      <span className="flex-1">Nouvelle version prête.</span>
+      <button type="button" onClick={() => import('./liveUpdate').then((m) => m.applyNow())} className="rounded-lg bg-white px-3 py-1 text-xs font-semibold text-primary">Mettre à jour</button>
+    </div>
+  )
+}
