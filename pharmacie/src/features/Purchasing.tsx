@@ -4,12 +4,13 @@ import { TableImport } from './TableImport'
 import { ArrowLeft, Banknote, CalendarClock, Camera, Check, Pencil, Split, FileSpreadsheet, FileText, FileUp, Phone, Plus, Sparkles, Trash2, Truck, Wand2, AlertTriangle, Mail, MapPin, StickyNote } from 'lucide-react'
 import { Badge, Button, Card, CardHeader, Empty, Field, Input, Modal, PageHeader, Progress, Select, Table, Tabs, cx } from '../components/ui'
 import { act, useStore } from '../data/store'
-import { addBarcode, editValidatedInvoice, invoiceBalance, invoiceGross, invoicePaid, invoicePayStatus, cityPurchaseReport, paySupplierAccount, registerPayment, saveInvoiceDraft, saveSupplier, supplierPaymentsByMonth, setSalePrice, validateInvoice, type Ctx, type InvoiceDraft } from '../data/services'
+import { addBarcode, editValidatedInvoice, invoiceBalance, invoiceGross, invoicePaid, invoicePayStatus, cityPurchaseReport, paySupplierAccount, registerPayment, saveInvoiceDraft, supplierPaymentsByMonth, setSalePrice, validateInvoice, type Ctx, type InvoiceDraft } from '../data/services'
 import { ProductForm } from './ProductForm'
 import { CameraScanner } from '../components/CameraScanner'
 import { findByCode, parseGs1 } from '../domain/gs1'
 import { getState } from '../data/store'
-import { LotInfoModal } from './ProductDetail'
+import { LotInfoModal } from './LotModals'
+import { SupplierModal } from './SupplierModal'
 import { findProductByName } from '../data/importInvoices'
 import { ImportModal, ReaderModal, type DetectedInvoice } from './InvoiceReader'
 import { productLabel, useCan } from '../data/selectors'
@@ -210,25 +211,6 @@ function PaySupplierModal({ supplier, onClose }: { supplier: Supplier; onClose: 
         <Field label="Montant (FC)" hint="Réparti sur les factures impayées, de la plus ancienne à la plus récente"><div className="flex gap-2"><Input type="number" min={0} value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} className="h-12 text-lg font-semibold" autoFocus /><Button variant="secondary" onClick={() => setF({ ...f, amount: String(Math.round(due * 100) / 100) })}>Tout</Button></div></Field>
         <Field label="Payé par"><Select value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })}>{['Espèces', 'Virement', 'Chèque', 'Mobile money', CITY_PURCHASE_METHOD].map((m) => <option key={m}>{m}</option>)}</Select></Field>
         <ul className="text-xs text-slate-500 space-y-1">{open.map((i) => <li key={i.id} className="flex justify-between"><span>Facture {i.invoiceNumber || '—'} · {dateFr(i.invoiceDate)}</span><span className="tabular">{money(invoiceBalance(i))}</span></li>)}</ul>
-      </div>
-    </Modal>
-  )
-}
-
-export function SupplierModal({ onClose, supplier, onSaved }: { onClose: () => void; supplier?: Supplier; onSaved?: (id: string) => void }) {
-  const [f, setF] = useState({ name: supplier?.name ?? '', phone: supplier?.phone ?? '', email: supplier?.email ?? '', address: supplier?.address ?? '', contactName: supplier?.contactName ?? '' })
-  return (
-    <Modal open onClose={onClose} title={supplier ? `Modifier ${supplier.name}` : 'Nouveau fournisseur'}
-      footer={<><Button variant="secondary" onClick={onClose}>Annuler</Button><Button disabled={!f.name.trim()} onClick={() => {
-        const id = act((d, c) => saveSupplier(d, c, f, supplier?.id).id, { success: supplier ? 'Fournisseur modifié.' : 'Fournisseur ajouté.' })
-        if (id) { onSaved?.(id); onClose() }
-      }}>{supplier ? 'Enregistrer' : 'Créer'}</Button></>}>
-      <div className="grid sm:grid-cols-2 gap-4">
-        <Field label="Raison sociale" className="sm:col-span-2"><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} autoFocus /></Field>
-        <Field label="Téléphone"><Input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
-        <Field label="Contact"><Input value={f.contactName} onChange={(e) => setF({ ...f, contactName: e.target.value })} /></Field>
-        <Field label="E-mail"><Input value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
-        <Field label="Adresse"><Input value={f.address} onChange={(e) => setF({ ...f, address: e.target.value })} /></Field>
       </div>
     </Modal>
   )

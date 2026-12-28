@@ -1,4 +1,4 @@
-import { Molecules } from './features/Molecules'
+import { lazy, type ComponentType } from 'react'
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { Layout } from './app/Layout'
 import { useStore } from './data/store'
@@ -6,19 +6,32 @@ import { useCan } from './data/selectors'
 import { Login } from './features/Login'
 import { Dashboard } from './features/Dashboard'
 import { Pos } from './features/Pos'
-import { Sales } from './features/Sales'
 import { Products } from './features/Products'
-import { ProductDetail } from './features/ProductDetail'
-import { Stock } from './features/Stock'
-import { InvoicePage, Purchasing } from './features/Purchasing'
-import { Cash } from './features/Cash'
-import { Inventories, InventorySessionPage } from './features/Inventory'
-import { GuidedCount } from './features/GuidedCount'
-import { Restock } from './features/Restock'
-import { Reports } from './features/Reports'
-import { Attendance, Notifications } from './features/Misc'
-import { Admin } from './features/Admin'
-import { Journal } from './features/Journal'
+
+// Pages chargées à la demande : démarrage plus rapide. Elles sont toutes préchargées juste après
+// l'ouverture (temps libre), pour rester disponibles hors connexion.
+const PAGES = {
+  Molecules: () => import('./features/Molecules').then((m) => ({ default: m.Molecules })),
+  Sales: () => import('./features/Sales').then((m) => ({ default: m.Sales })),
+  ProductDetail: () => import('./features/ProductDetail').then((m) => ({ default: m.ProductDetail })),
+  Stock: () => import('./features/Stock').then((m) => ({ default: m.Stock })),
+  Cash: () => import('./features/Cash').then((m) => ({ default: m.Cash })),
+  GuidedCount: () => import('./features/GuidedCount').then((m) => ({ default: m.GuidedCount })),
+  Restock: () => import('./features/Restock').then((m) => ({ default: m.Restock })),
+  Reports: () => import('./features/Reports').then((m) => ({ default: m.Reports })),
+  Admin: () => import('./features/Admin').then((m) => ({ default: m.Admin })),
+  Journal: () => import('./features/Journal').then((m) => ({ default: m.Journal })),
+  InvoicePage: () => import('./features/Purchasing').then((m) => ({ default: m.InvoicePage })),
+  Purchasing: () => import('./features/Purchasing').then((m) => ({ default: m.Purchasing })),
+  Inventories: () => import('./features/Inventory').then((m) => ({ default: m.Inventories })),
+  InventorySessionPage: () => import('./features/Inventory').then((m) => ({ default: m.InventorySessionPage })),
+  Attendance: () => import('./features/Misc').then((m) => ({ default: m.Attendance })),
+  Notifications: () => import('./features/Misc').then((m) => ({ default: m.Notifications })),
+}
+type Loader = () => Promise<{ default: ComponentType }>
+const L = Object.fromEntries(Object.entries(PAGES).map(([k, f]) => [k, lazy(f as Loader)])) as unknown as Record<keyof typeof PAGES, ComponentType>
+const preload = () => Object.values(PAGES).forEach((f) => void f().catch(() => {}))
+if (typeof window !== 'undefined') window.addEventListener('load', () => ('requestIdleCallback' in window ? window.requestIdleCallback(preload) : setTimeout(preload, 1500)))
 
 function Guard({ cap, children }: { cap: 'users.manage'; children: React.ReactNode }) {
   const can = useCan()
@@ -34,23 +47,23 @@ export default function App() {
         <Route element={<Layout />}>
           <Route index element={<Dashboard />} />
           <Route path="vente" element={<Pos />} />
-          <Route path="ventes" element={<Sales />} />
-          <Route path="cahier" element={<Journal />} />
+          <Route path="ventes" element={<L.Sales />} />
+          <Route path="cahier" element={<L.Journal />} />
           <Route path="produits" element={<Products />} />
-          <Route path="produits/:id" element={<ProductDetail />} />
-          <Route path="molecules" element={<Molecules />} />
-          <Route path="stock" element={<Stock />} />
-          <Route path="achats" element={<Purchasing />} />
-          <Route path="achats/:id" element={<InvoicePage />} />
-          <Route path="caisse" element={<Cash />} />
-          <Route path="inventaires" element={<Inventories />} />
-          <Route path="inventaires/guide" element={<GuidedCount />} />
-          <Route path="inventaires/:id" element={<InventorySessionPage />} />
-          <Route path="reappro" element={<Restock />} />
-          <Route path="notifications" element={<Notifications />} />
-          <Route path="presence" element={<Attendance />} />
-          <Route path="rapports" element={<Reports />} />
-          <Route path="admin" element={<Guard cap="users.manage"><Admin /></Guard>} />
+          <Route path="produits/:id" element={<L.ProductDetail />} />
+          <Route path="molecules" element={<L.Molecules />} />
+          <Route path="stock" element={<L.Stock />} />
+          <Route path="achats" element={<L.Purchasing />} />
+          <Route path="achats/:id" element={<L.InvoicePage />} />
+          <Route path="caisse" element={<L.Cash />} />
+          <Route path="inventaires" element={<L.Inventories />} />
+          <Route path="inventaires/guide" element={<L.GuidedCount />} />
+          <Route path="inventaires/:id" element={<L.InventorySessionPage />} />
+          <Route path="reappro" element={<L.Restock />} />
+          <Route path="notifications" element={<L.Notifications />} />
+          <Route path="presence" element={<L.Attendance />} />
+          <Route path="rapports" element={<L.Reports />} />
+          <Route path="admin" element={<Guard cap="users.manage"><L.Admin /></Guard>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

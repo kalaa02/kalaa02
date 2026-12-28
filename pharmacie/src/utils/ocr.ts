@@ -335,7 +335,6 @@ export async function readImageText(file: File, onProgress: OnProgress = () => {
     return a
   } finally { await worker.terminate() }
 }
-export const loadTesseract = () => import('tesseract.js')
 
 /**
  * Texte d'une photo de boîte de médicament, pour remplir la fiche produit.

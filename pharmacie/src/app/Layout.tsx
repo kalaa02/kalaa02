@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   Bell, BarChart3, LayoutDashboard, LogOut, Menu, Package, Search,
@@ -216,7 +216,7 @@ export function Layout() {
                 ))}
               </nav>
             )}
-            <Outlet />
+            <Suspense fallback={<div className="grid h-40 place-items-center text-sm text-slate-400">Chargement…</div>}><Outlet /></Suspense>
           </div>
         </main>
 

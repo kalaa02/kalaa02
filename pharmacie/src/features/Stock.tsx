@@ -8,7 +8,7 @@ import { productLabel, useCan } from '../data/selectors'
 import { daysUntil, describeQty, isExpired } from '../domain/rules'
 import { compactMoney, dateFr, dateTimeFr, money, relativeDays } from '../domain/format'
 import { downloadCsv } from '../utils/export'
-import { LotInfoModal, StockActionModal } from './ProductDetail'
+import { LotInfoModal, StockActionModal } from './LotModals'
 import { ResetStockModal, SelectionBar } from './ResetStock'
 import { ExpiryScan } from './ExpiryScan'
 

@@ -368,4 +368,3 @@ export function resume() {
   const un = auth!.onAuthStateChanged((u) => { if (u) { startListening(); un() } })
 }
 
-export const cloudUserEmail = () => auth?.currentUser?.email ?? null

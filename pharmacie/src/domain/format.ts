@@ -1,7 +1,6 @@
 const nf = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 })
 
 export const money = (n: number) => `${nf.format(Math.round(n))} FC`
-export const num = (n: number) => nf.format(n)
 export const compactMoney = (n: number) => {
   const a = Math.abs(n)
   if (a >= 1_000_000) return `${(n / 1_000_000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} M FC`
