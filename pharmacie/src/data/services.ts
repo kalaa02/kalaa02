@@ -334,6 +334,16 @@ export function saveCatalogLists(s: AppState, ctx: Ctx, a: { forms?: string[]; p
 }
 
 /** Associe un code-barres scanné à un produit existant. */
+/** Photo du produit seule (bouton « Ajouter une photo » de la liste). */
+export function setProductPhoto(s: AppState, ctx: Ctx, productId: string, photo: string) {
+  authorize(s, ctx, 'catalog.edit')
+  const p = getProduct(s, productId)
+  p.photo = photo || undefined
+  p.updatedAt = ctx.now
+  audit(s, ctx, 'product.photo', 'product', p.id, { removed: !photo })
+  return true
+}
+
 export function addBarcode(s: AppState, ctx: Ctx, productId: string, code: string) {
   authorize(s, ctx, 'catalog.edit')
   const c = productCode(code)

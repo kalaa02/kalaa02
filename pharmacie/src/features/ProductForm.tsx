@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, Boxes, CalendarClock, Camera, ChevronDown, ImagePlus, Lock, Plus, ScanText, Trash2, X } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { parseBoxText, sameIngredient, shrinkPhoto, suggestCategory } from '../domain/productAssist'
 import { SupplierModal } from './Purchasing'
 import { Button, Field, Input, Modal, Select, cx } from '../components/ui'
 import { CameraScanner } from '../components/CameraScanner'
+import { PhotoCapture } from '../components/PhotoCapture'
 import { act, getState, useStore } from '../data/store'
 import { addOpeningStock, findDuplicates, saveCatalogLists, saveCategory, saveProduct, setDiscountPrice, setSellableStock, updateLotInfo, type ProductInput } from '../data/services'
 import { LotInfoModal } from './ProductDetail'
@@ -50,6 +51,15 @@ function packUnits(p: PackState, def: UnitType): ProductUnit[] {
 const int = (v: string) => Math.max(0, parseInt(v.replace(/\D/g, '')) || 0)
 const num = (v: string) => Number(v.replace(/\s/g, '').replace(',', '.')) || 0
 
+// Fiche « nouveau produit » en cours, gardée le temps de la session : si Android ferme l'application
+// (photo, appel, manque de mémoire), la fiche est rouverte telle quelle au retour.
+const DRAFT_KEY = 'pharmaflow.productDraft'
+type Draft = { at: number; f: unknown; price: string; stock: unknown }
+export function productDraft(): Draft | null {
+  try { const d = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null') as Draft | null; return d && Date.now() - d.at < 2 * 3600e3 ? d : null } catch { return null }
+}
+export const clearProductDraft = () => sessionStorage.removeItem(DRAFT_KEY)
+
 export function ProductForm({ product, onClose, onSaved, initialName, initialBarcode }: {
   product?: Product; onClose: () => void; onSaved?: (id: string, again?: boolean) => void; initialName?: string; initialBarcode?: string
 }) {
@@ -66,7 +76,8 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
     threshold: 0, controlled: false, barcodes: [initialBarcode ? productCode(initialBarcode) : ''], aliases: [] as string[],
     activeIngredient: '', supplierId: '', photo: '',
   })
-  const [f, setF] = useState(() => product
+  const [draft] = useState(() => (!product && !initialName && !initialBarcode ? productDraft() : null))
+  const [f, setF] = useState(() => draft ? { ...fresh(), ...(draft.f as object) } as ReturnType<typeof fresh> : product
     ? { name: product.name, dosage: product.dosage, form: product.form, unitName: product.unitName ?? '', categoryId: product.categoryId, threshold: product.threshold, controlled: product.controlled, barcodes: product.barcodes.length ? [...product.barcodes] : [''], aliases: [...product.aliases], activeIngredient: product.activeIngredient ?? '', supplierId: product.supplierId ?? '', photo: product.photo ?? '' }
     : fresh())
   const [pk, setPk] = useState<PackState>(() => detectPack(product?.units ?? [{ unitType: 'box', factorToBaseUnit: 30, isDefaultSaleUnit: false }, { unitType: 'blister', factorToBaseUnit: 10, isDefaultSaleUnit: true }, { unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: false }]))
@@ -79,7 +90,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   // Prix saisi pour l'unité choisie (par défaut l'unité de vente)
   const [priceUnit, setPriceUnit] = useState<UnitType>(def)
   const pu = units.some((u) => u.unitType === priceUnit) ? priceUnit : def
-  const [price, setPrice] = useState(() => (product?.salePriceBase ? String(Math.round(product.salePriceBase * (product.units.find((u) => u.unitType === def)?.factorToBaseUnit ?? 1))) : ''))
+  const [price, setPrice] = useState(() => draft?.price ?? (product?.salePriceBase ? String(Math.round(product.salePriceBase * (product.units.find((u) => u.unitType === def)?.factorToBaseUnit ?? 1))) : ''))
   const salePriceBase = num(price) / factor(pu)
   // Prix au rabais facultatif, saisi pour la même unité que le prix normal
   const [disc, setDisc] = useState(() => (product?.discountPriceBase ? String(Math.round(product.discountPriceBase * (product.units.find((u) => u.unitType === def)?.factorToBaseUnit ?? 1))) : ''))
@@ -91,6 +102,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   const canStock = !product && (can('stock.adjust') || can('catalog.edit'))
   const emptyRow = { qty: '', expiry: '', cost: '', batch: '' }
   const [stock, setStock] = useState(() => {
+    if (draft?.stock) return draft.stock as { unit: UnitType; locationId: string; rows: (typeof emptyRow)[] }
     const g = initialBarcode ? parseGs1(initialBarcode) : null
     return { unit: 'box' as UnitType, locationId: s.settings.defaultSaleLocationId, rows: [g?.expiry ? { ...emptyRow, expiry: g.expiry, batch: g.batch ?? '' } : emptyRow] }
   })
@@ -159,26 +171,37 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   const twins = useMemo(() => sameIngredient(getState(), f.activeIngredient, product?.id), [f.activeIngredient, product?.id])
   const [newSup, setNewSup] = useState(false)
   // Photo de la boîte et lecture du texte (nom, dosage, péremption, lot)
-  const photoInput = useRef<HTMLInputElement>(null)
-  const readInput = useRef<HTMLInputElement>(null)
   const [reading, setReading] = useState<string | null>(null)
-  const onPhoto = async (file?: File) => { if (!file) return; try { up({ photo: await shrinkPhoto(file) }) } catch { toast('Photo illisible.', 'danger') } }
-  const onRead = async (file?: File) => {
+  const [camera, setCamera] = useState<null | 'read' | 'photo'>(null)
+  const onPhoto = async (file?: Blob) => { if (!file) return; try { const photo = await shrinkPhoto(file); up({ photo }) } catch { toast('Photo illisible.', 'danger') } }
+  const onRead = async (file?: Blob) => {
     if (!file) return
     setReading('Lecture de la boîte…')
     try {
-      const { createWorker } = await import('tesseract.js')
-      const w = await createWorker(['fra', 'eng'], 1, { logger: (m: { status: string; progress: number }) => setReading(/recogn/.test(m.status) ? `Lecture… ${Math.round(m.progress * 100)} %` : 'Préparation du lecteur (1re fois : téléchargement)…') })
-      const { data } = await w.recognize(file)
-      await w.terminate()
-      const r = parseBoxText(data.text)
-      if (!f.photo) up({ photo: await shrinkPhoto(file) })
-      if (r.name && !f.name.trim()) up({ name: r.name })
-      if (r.dosage && !f.dosage.trim()) up({ dosage: r.dosage })
+      if (!navigator.onLine && !localStorage.getItem('pharmaflow.ocrReady')) throw new Error('offline')
+      const { readBoxPhoto } = await import('../utils/ocr')
+      const got = await readBoxPhoto(file, (m) => setReading(m))
+      localStorage.setItem('pharmaflow.ocrReady', '1')
+      const r = parseBoxText(got.text)
+      const name = got.title || r.name
+      const photo = await shrinkPhoto(file).catch(() => '')
+      // mise à jour sur l'état le plus récent (la fiche a pu être modifiée pendant la lecture)
+      setF((x) => ({ ...x, photo: x.photo || photo, name: x.name.trim() ? x.name : name, dosage: x.dosage.trim() ? x.dosage : r.dosage }))
       if (r.expiry && canStock) setStock((st) => ({ ...st, rows: st.rows.map((x, k) => (k === 0 && !x.expiry ? { ...x, expiry: r.expiry, batch: x.batch || r.batch } : x)) }))
-      toast(r.name || r.dosage || r.expiry ? `Lu : ${[r.name, r.dosage, r.expiry && `exp. ${dateFr(r.expiry)}`, r.batch && `lot ${r.batch}`].filter(Boolean).join(' · ')}` : 'Texte non reconnu : rapprochez la boîte, bonne lumière.', r.name || r.expiry ? 'success' : 'danger')
-    } catch { toast('Lecture impossible (connexion nécessaire la 1re fois).', 'danger') } finally { setReading(null) }
+      toast(name || r.dosage || r.expiry ? `Lu : ${[name, r.dosage, r.expiry && `exp. ${dateFr(r.expiry)}`, r.batch && `lot ${r.batch}`].filter(Boolean).join(' · ')}. Vérifiez et corrigez si besoin.` : 'Texte non reconnu : rapprochez la boîte (le nom bien lisible), bonne lumière, sans reflet.', name || r.expiry ? 'success' : 'danger')
+    } catch (e) {
+      const m = String((e as Error)?.message)
+      toast(m === 'timeout' ? 'Lecture trop longue : reprenez la photo plus près du nom.' : m === 'offline' ? 'Connexion nécessaire la première fois (téléchargement du lecteur).' : 'Lecture impossible. Réessayez, ou tapez le nom.', 'danger')
+    } finally { setReading(null) }
   }
+  useEffect(() => { if (draft) toast('Fiche reprise là où vous l’aviez laissée.', 'info') }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (product) return
+    if (!f.name.trim() && !f.photo && !price && !f.dosage) { clearProductDraft(); return }
+    const t = setTimeout(() => { try { sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ at: Date.now(), f, price, stock })) } catch { /* plein */ } }, 300)
+    return () => clearTimeout(t)
+  }, [f, price, stock, product])
+  const close = () => { if (!product) clearProductDraft(); onClose() }
   const dups = useMemo(() => (f.name.length > 2 || f.barcodes.some((b) => b.trim().length >= 6) ? findDuplicates(getState(), `${f.name} ${f.dosage}`, f.barcodes.filter(Boolean), product?.id) : []), [f.name, f.dosage, f.barcodes, product?.id])
 
   const stockError = canStock && stockRows.some((x) => x.qty && !x.expiry) ? 'Indiquez la date de péremption.' : ''
@@ -200,13 +223,14 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
       return saved
     }, { success: product ? (targets.length ? 'Produit et stock mis à jour.' : 'Produit mis à jour.') : stockQty > 0 ? 'Produit créé avec son stock.' : 'Produit créé.' })
     if (!p) return
+    if (!product) clearProductDraft()
     if (again) {
       setF(fresh()); setNewCat(null); setNewForm(null); setPrice(''); setStock((x) => ({ ...x, rows: [emptyRow] })); setAck(false)
       setSavedList((l) => [...l, productLabel(p)])
       onSaved?.(p.id, true)
       // fiche vierge, prête pour le produit suivant
       setTimeout(() => { const el = document.getElementById('pf-name') as HTMLInputElement | null; el?.closest('.overflow-y-auto')?.scrollTo({ top: 0, behavior: 'smooth' }); el?.focus() }, 50)
-    } else { onClose(); onSaved?.(p.id) }
+    } else { close(); onSaved?.(p.id) }
   }
 
   const packCard = (value: Pack, title: string, text: string) => (
@@ -218,11 +242,11 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
   )
 
   return (
-    <Modal open onClose={onClose} title={product ? 'Modifier le produit' : 'Nouveau produit'} subtitle={product ? undefined : savedList.length ? `✓ ${savedList.length} produit${savedList.length > 1 ? 's' : ''} enregistré${savedList.length > 1 ? 's' : ''} (dernier : ${savedList[savedList.length - 1]}). Fiche suivante :` : 'Seul le nom est obligatoire : le reste peut être complété plus tard.'} size="lg"
+    <Modal open onClose={close} title={product ? 'Modifier le produit' : 'Nouveau produit'} subtitle={product ? undefined : savedList.length ? `✓ ${savedList.length} produit${savedList.length > 1 ? 's' : ''} enregistré${savedList.length > 1 ? 's' : ''} (dernier : ${savedList[savedList.length - 1]}). Fiche suivante :` : 'Seul le nom est obligatoire : le reste peut être complété plus tard.'} size="lg"
       footer={<>
-        <Button variant="secondary" onClick={onClose}>{savedList.length ? 'Fermer' : 'Annuler'}</Button>
-        {!product && <Button variant="secondary" onClick={() => save(true)} disabled={invalid}>Enregistrer et nouveau</Button>}
+        <Button variant="secondary" onClick={close}>{savedList.length ? 'Fermer' : 'Annuler'}</Button>
         <Button onClick={() => save(false)} disabled={invalid}>Enregistrer</Button>
+        {!product && <Button variant="secondary" icon={Plus} onClick={() => save(true)} disabled={invalid} title="Enregistre ce produit et ouvre une fiche vide pour le suivant">Ajouter un autre produit</Button>}
       </>}>
       <div className="space-y-5">
         {/* 1. Identité */}
@@ -232,10 +256,10 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {f.photo && <span className="relative"><img src={f.photo} alt="Photo du produit" className="size-14 rounded-xl object-cover ring-1 ring-slate-200" /><button type="button" aria-label="Retirer la photo" onClick={() => up({ photo: '' })} className="absolute -right-1.5 -top-1.5 grid size-5 place-items-center rounded-full bg-white text-danger shadow ring-1 ring-slate-200"><X className="size-3" /></button></span>}
-          <Button type="button" size="sm" variant="secondary" icon={ScanText} disabled={!!reading} onClick={() => readInput.current?.click()} title="Photo de la boîte : remplit le nom, le dosage, la péremption et le lot">{reading ?? 'Lire la boîte'}</Button>
-          <Button type="button" size="sm" variant="secondary" icon={ImagePlus} onClick={() => photoInput.current?.click()}>{f.photo ? 'Changer la photo' : 'Photo'}</Button>
-          <input ref={readInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { void onRead(e.target.files?.[0]); e.target.value = '' }} />
-          <input ref={photoInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { void onPhoto(e.target.files?.[0]); e.target.value = '' }} />
+          <Button type="button" size="sm" variant="secondary" icon={ScanText} disabled={!!reading} onClick={() => setCamera('read')} title="Photo de la boîte : remplit le nom, le dosage, la péremption et le lot">{reading ?? 'Lire la boîte'}</Button>
+          <Button type="button" size="sm" variant="secondary" icon={ImagePlus} onClick={() => setCamera('photo')}>{f.photo ? 'Changer la photo' : 'Ajouter une photo'}</Button>
+          <PhotoCapture open={camera !== null} onClose={() => setCamera(null)} title={camera === 'read' ? 'Lire la boîte' : 'Photo du produit'}
+            hint={camera === 'read' ? 'Face de la boîte avec le nom bien visible, de près, bonne lumière.' : undefined} onPhoto={(b) => { if (camera === 'read') void onRead(b); else void onPhoto(b) }} />
         </div>
         <div className="grid sm:grid-cols-3 gap-3">
           <Field label="Principe actif" hint={twins.length ? undefined : 'DCI, ex. Amoxicilline'}>
@@ -452,7 +476,7 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
         {/* 5. Options */}
         <div>
           <button type="button" onClick={() => setMore(!more)} className="flex items-center gap-1 text-sm font-medium text-primary">
-            <ChevronDown className={cx('size-4 transition', more && 'rotate-180')} /> Plus d'options (seuil, autres codes…)
+            <ChevronDown className={cx('size-4 transition', more && 'rotate-180')} /> Plus d'options (seuil, autres noms…)
           </button>
           {more && (
             <div className="mt-3 grid sm:grid-cols-2 gap-4">
@@ -460,18 +484,6 @@ export function ProductForm({ product, onClose, onSaved, initialName, initialBar
                 <Input inputMode="numeric" value={Math.round(f.threshold / factor(def)) || ''} onChange={(e) => up({ threshold: int(e.target.value) * factor(def) })} placeholder="0" />
               </Field>
               <label className="sm:col-span-2 flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={f.controlled} onChange={(e) => up({ controlled: e.target.checked })} className="size-4 accent-violet-600" /> <Lock className="size-4 text-violet-500" /> Produit contrôlé (traçabilité renforcée)</label>
-              <div className="sm:col-span-2">
-                <p className="mb-1.5 text-sm font-medium text-slate-700">Autres codes-barres</p>
-                <div className="space-y-2">
-                  {f.barcodes.slice(1).map((b, i) => (
-                    <div key={i} className="flex gap-2">
-                      <Input value={b} onChange={(e) => up({ barcodes: f.barcodes.map((x, k) => (k === i + 1 ? e.target.value : x)) })} className="font-mono" />
-                      <Button variant="ghost" onClick={() => up({ barcodes: f.barcodes.filter((_, k) => k !== i + 1) })} aria-label="Supprimer"><Trash2 className="size-4" /></Button>
-                    </div>
-                  ))}
-                  <Button size="sm" variant="secondary" icon={Plus} onClick={() => up({ barcodes: [...f.barcodes, ''] })}>Ajouter un code</Button>
-                </div>
-              </div>
               <Field label="Autres noms pour la recherche" hint="Séparés par des virgules (nom commercial, abréviation…)" className="sm:col-span-2">
                 <Input value={f.aliases.join(', ')} onChange={(e) => up({ aliases: e.target.value.split(',').map((x) => x.trimStart()) })} />
               </Field>

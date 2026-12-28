@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ProductForm } from './ProductForm'
-import { Camera, Check, Download, Eraser, FileSpreadsheet, GitMerge, Lock, Package, PencilLine, Plus, Search, Tags, Trash2 } from 'lucide-react'
+import { ProductForm, productDraft } from './ProductForm'
+import { Camera, Check, Download, Eraser, FileSpreadsheet, GitMerge, ImagePlus, Lock, Package, PencilLine, Plus, Search, Tags, Trash2 } from 'lucide-react'
 import { CategoryCell, DiscountCell, ExpiryCell, FormCell, PackCell, PriceCell, PurchaseCell, StockCell } from './QuickEdit'
 import { DeleteProductsModal, MergeProductsModal } from './MergeProducts'
 import { CatalogSettings } from './CatalogSettings'
@@ -9,7 +9,10 @@ import { TableImport } from './TableImport'
 import { ResetStockModal, SelectionBar } from './ResetStock'
 import { CameraScanner } from '../components/CameraScanner'
 import { findByCode } from '../domain/gs1'
-import { getState, toast } from '../data/store'
+import { act, getState, toast } from '../data/store'
+import { setProductPhoto } from '../data/services'
+import { shrinkPhoto } from '../domain/productAssist'
+import { PhotoCapture } from '../components/PhotoCapture'
 import { OVERSTOCK_FACTOR, stockLevel } from '../domain/urgency'
 import { Badge, Button, Card, UrgencyBadge, UrgencyLegend, cx, Empty, Input, PageHeader, Progress, Select, Table, Tabs } from '../components/ui'
 import { useStore } from '../data/store'
@@ -29,12 +32,13 @@ export function Products() {
   const nav = useNavigate()
   const stock = useStockMap()
   const costs = usePurchaseCosts()
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
   const [q, setQ] = useState('')
   const [cat, setCat] = useState('')
   const [depot, setDepot] = useState('')
   const [filter, setFilter] = useState<Filter>((params.get('filtre') as Filter) ?? 'all')
-  const [editing, setEditing] = useState<Product | 'new' | null>(null)
+  // fiche « nouveau produit » interrompue (Android a fermé l'application) : rouverte au retour
+  const [editing, setEditing] = useState<Product | 'new' | null>(() => (productDraft() && can('catalog.edit') ? 'new' : null))
   const [importing, setImporting] = useState(false)
   const [catalog, setCatalog] = useState(false)
   const [scanning, setScanning] = useState(false)
@@ -46,6 +50,8 @@ export function Products() {
   const canSelect = canReset || canCatalog
   const [merging, setMerging] = useState(false)
   const [wizard, setWizard] = useState(false)
+  const [photoFor, setPhotoFor] = useState<Product | null>(null)
+  const [newName, setNewName] = useState<string | undefined>()
   const [deleting, setDeleting] = useState(false)
   const canQuick = can('catalog.edit') || can('stock.adjust') || can('lot.edit')
   // Mode « Modifier dans la liste » : mémorisé sur cet appareil, désactivé par défaut (pas de changement par erreur).
@@ -53,6 +59,16 @@ export function Products() {
   const setQuick = (v: boolean) => { setQuickRaw(v); localStorage.setItem('pharmaflow.quickEdit', v ? '1' : '0') }
   const editMode = quick && canQuick
   const [pendingExpiry, setPendingExpiry] = useState<Record<string, string>>({})
+  // Recherche sans résultat : « Ajouter … » ouvre la fiche avec le nom (ou le code-barres) tapé
+  const addFromSearch = (text: string) => {
+    const t = text.trim(), code = /^\d{6,}$/.test(t)
+    setNewCode(code ? t : undefined); setNewName(code ? undefined : t); setEditing('new')
+  }
+  // arrivée depuis la recherche globale : /produits?nouveau=<nom>
+  useEffect(() => {
+    const n = params.get('nouveau')
+    if (n !== null && canCatalog) { addFromSearch(n); setParams((p) => { p.delete('nouveau'); return p }, { replace: true }) }
+  }, [params]) // eslint-disable-line react-hooks/exhaustive-deps
   const toggle = (id: string) => { const n = new Set(sel); if (n.has(id)) n.delete(id); else n.add(id); setSel(n) }
 
   const live = useMemo(() => s.products.filter((p) => !p.deletedAt), [s.products])
@@ -121,7 +137,7 @@ export function Products() {
           <Button variant="secondary" icon={Camera} onClick={() => setScanning(true)}>Scanner</Button>
           {canQuick && <Button variant={editMode ? 'primary' : 'secondary'} icon={editMode ? Check : PencilLine} onClick={() => setQuick(!editMode)}
             title="Modifier catégorie, prix, péremption et stock directement dans la liste">{editMode ? 'Terminer les modifications' : 'Modifier dans la liste'}</Button>}
-          {can('catalog.edit') && <Button icon={Plus} onClick={() => { setNewCode(undefined); setEditing('new') }}>Nouveau produit</Button>}
+          {can('catalog.edit') && <Button icon={Plus} onClick={() => { setNewCode(undefined); setNewName(undefined); setEditing('new') }}>Nouveau produit</Button>}
         </>} />
       <Card>
         <div className="flex flex-col lg:flex-row gap-3 p-4 border-b border-slate-100">
@@ -159,7 +175,10 @@ export function Products() {
         {editMode && <p className="px-4 py-2.5 text-sm bg-amber-50 text-amber-800 border-b border-amber-100">
           Modification rapide : chaque case est enregistrée quand vous la quittez (ou avec Entrée) ; Échap annule. Un changement de stock crée un ajustement visible dans l'historique.
           Pour un produit sans lot, choisissez d'abord la péremption, puis tapez le stock.</p>}
-        {list.length === 0 ? <Empty icon={Package} title="Aucun produit" text="Modifiez les filtres ou créez un produit." /> : (
+        {list.length === 0 ? <div className="pb-8">
+          <Empty icon={Package} title={q.trim() ? `Aucun produit trouvé pour « ${q.trim()} »` : 'Aucun produit'} text={q.trim() ? "Vérifiez l'orthographe, ou ajoutez-le au catalogue." : 'Modifiez les filtres ou créez un produit.'} />
+          {q.trim() && canCatalog && <div className="-mt-4 flex justify-center"><Button icon={Plus} onClick={() => addFromSearch(q)}>Ajouter « {q.trim()} »</Button></div>}
+        </div> : (
           <>
           {canSelect && <SelectionBar count={sel.size} onReset={canReset ? () => setResetting('sel') : undefined} onClear={() => setSel(new Set())}>
             {canCatalog && <Button size="sm" variant="secondary" icon={GitMerge} disabled={sel.size < 2} title={sel.size < 2 ? 'Cochez au moins deux produits identiques' : undefined} onClick={() => setMerging(true)}>Fusionner</Button>}
@@ -182,6 +201,8 @@ export function Products() {
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-3">
                       {p.photo ? <img src={p.photo} alt="" className="size-10 rounded-xl object-cover shrink-0 ring-1 ring-slate-200" />
+                        : canCatalog ? <button type="button" onClick={(e) => { e.stopPropagation(); setPhotoFor(p) }} title="Ajouter une photo" aria-label={`Ajouter une photo de ${productLabel(p)}`}
+                            className="grid size-10 shrink-0 place-items-center rounded-xl border border-dashed border-primary/40 bg-primary-50/60 text-primary hover:bg-primary-50"><ImagePlus className="size-4" /><span className="sr-only">Ajouter une photo</span></button>
                         : <span className="grid size-10 place-items-center rounded-xl text-white font-bold text-sm shrink-0" style={{ background: `linear-gradient(135deg, ${c?.color ?? '#16697A'}, #12344D)` }}>{p.name[0]}</span>}
                       <div className="min-w-0">
                         <p className={cx('font-medium text-navy flex items-center gap-1.5', editMode && 'hover:underline cursor-pointer')} onClick={() => { if (editMode) nav(`/produits/${p.id}`) }}>{productLabel(p)} {p.controlled && <Lock className="size-3.5 text-violet-500" />}</p>
@@ -224,11 +245,13 @@ export function Products() {
       }} />
       {resetting && <ResetStockModal target={resetting === 'all' ? { all: true } : { productIds: [...sel] }} onClose={() => setResetting(false)} onDone={() => { setResetting(false); setSel(new Set()) }} />}
       {wizard && <DuplicateWizard onClose={() => setWizard(false)} />}
+      <PhotoCapture open={!!photoFor} title={photoFor ? `Photo : ${productLabel(photoFor)}` : ''} onClose={() => setPhotoFor(null)}
+        onPhoto={async (b) => { const id = photoFor!.id; try { const ph = await shrinkPhoto(b); act((d, c) => setProductPhoto(d, c, id, ph), { success: 'Photo ajoutée.' }) } catch { toast('Photo illisible.', 'danger') } }} />
       {merging && <MergeProductsModal ids={[...sel]} onClose={() => setMerging(false)} onDone={() => { setMerging(false); setSel(new Set()) }} />}
       {deleting && <DeleteProductsModal ids={[...sel]} onClose={() => setDeleting(false)} onDone={() => { setDeleting(false); setSel(new Set()) }} />}
       {catalog && <CatalogSettings onClose={() => setCatalog(false)} />}
       {importing && <TableImport kind="products" onClose={() => setImporting(false)} />}
-      {editing && <ProductForm product={editing === 'new' ? undefined : editing} initialBarcode={editing === 'new' ? newCode : undefined} onClose={() => setEditing(null)} onSaved={(id, again) => { if (!again && !editMode) nav(`/produits/${id}`) }} />}
+      {editing && <ProductForm product={editing === 'new' ? undefined : editing} initialBarcode={editing === 'new' ? newCode : undefined} initialName={editing === 'new' ? newName : undefined} onClose={() => setEditing(null)} onSaved={(id, again) => { if (!again && !editMode) nav(`/produits/${id}?cree=1`) }} />}
     </div>
   )
 }

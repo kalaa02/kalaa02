@@ -1,11 +1,13 @@
 import { stockLevel } from '../domain/urgency'
 import { useMemo, useState } from 'react'
-import { Link, Navigate, useParams } from 'react-router-dom'
-import { ArrowLeft, ArrowLeftRight, Boxes, CalendarClock, History, Lock, Pencil, Power, SlidersHorizontal, TrendingUp, Undo2 } from 'lucide-react'
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, ArrowLeftRight, Boxes, CheckCircle2, Plus, CalendarClock, History, ImagePlus, Lock, Pencil, Power, SlidersHorizontal, TrendingUp, Undo2 } from 'lucide-react'
 import { Badge, Button, Card, CardHeader, Empty, Field, Input, Modal, Select, Table, Tabs, Textarea, cx } from '../components/ui'
 import { AreaChart } from '../components/charts'
-import { act, useStore } from '../data/store'
-import { MOVEMENT_LABEL, adjustStock, splitLot, supplierReturn, toggleProduct, transferStock, updateLotInfo } from '../data/services'
+import { act, toast, useStore } from '../data/store'
+import { PhotoCapture } from '../components/PhotoCapture'
+import { shrinkPhoto } from '../domain/productAssist'
+import { MOVEMENT_LABEL, adjustStock, splitLot, setProductPhoto, supplierReturn, toggleProduct, transferStock, updateLotInfo } from '../data/services'
 import { productLabel, soldQty, stockOf, useCan } from '../data/selectors'
 import { profitReport } from '../domain/profit'
 import { todayISO } from '../domain/rules'
@@ -19,6 +21,10 @@ export function ProductDetail() {
   const { id } = useParams()
   const s = useStore((x) => x)
   const can = useCan()
+  const [photo, setPhoto] = useState(false)
+  const [params] = useSearchParams()
+  const nav = useNavigate()
+  const justCreated = params.get('cree') === '1'
   const [tab, setTab] = useState<'lots' | 'moves' | 'prices'>('lots')
   const [edit, setEdit] = useState(false)
   const [action, setAction] = useState<Action>(null)
@@ -59,10 +65,20 @@ export function ProductDetail() {
     <div className="space-y-6">
       <Link to="/produits" className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-primary"><ArrowLeft className="size-4" /> Produits</Link>
 
+      {justCreated && can('catalog.edit') && <div className="anim-fade-up flex flex-wrap items-center gap-3 rounded-2xl bg-emerald-50 px-4 py-3 text-sm text-emerald-800 ring-1 ring-emerald-200">
+        <CheckCircle2 className="size-5 shrink-0" /><span className="flex-1">Produit enregistré.</span>
+        <Button size="sm" icon={Plus} onClick={() => nav('/produits?nouveau=')}>Ajouter un autre produit</Button>
+      </div>}
       <Card className="overflow-hidden anim-fade-up">
         <div className="relative p-6 sm:p-8" style={{ background: `linear-gradient(135deg, ${cat?.color ?? '#16697A'}14, transparent 60%)` }}>
           <div className="flex flex-col md:flex-row md:items-start gap-6">
-            <span className="grid size-20 place-items-center rounded-3xl text-white text-3xl font-bold shadow-lift shrink-0" style={{ background: `linear-gradient(135deg, ${cat?.color ?? '#16697A'}, #12344D)` }}>{p.name[0]}</span>
+            {p.photo ? <button type="button" disabled={!can('catalog.edit')} onClick={() => setPhoto(true)} title={can('catalog.edit') ? 'Changer la photo' : undefined} className="shrink-0">
+                <img src={p.photo} alt={`Photo de ${p.name}`} className="size-20 rounded-3xl object-cover shadow-lift ring-1 ring-slate-200" /></button>
+              : can('catalog.edit') ? <button type="button" onClick={() => setPhoto(true)}
+                className="flex size-20 shrink-0 flex-col items-center justify-center gap-1 rounded-3xl border-2 border-dashed border-primary/40 bg-white text-[11px] font-medium leading-tight text-primary hover:bg-primary-50"><ImagePlus className="size-5" />Ajouter une photo</button>
+              : <span className="grid size-20 place-items-center rounded-3xl text-white text-3xl font-bold shadow-lift shrink-0" style={{ background: `linear-gradient(135deg, ${cat?.color ?? '#16697A'}, #12344D)` }}>{p.name[0]}</span>}
+            <PhotoCapture open={photo} title={`Photo : ${productLabel(p)}`} onClose={() => setPhoto(false)}
+              onPhoto={async (b) => { try { const ph = await shrinkPhoto(b); act((d, c) => setProductPhoto(d, c, p.id, ph), { success: 'Photo enregistrée.' }) } catch { toast('Photo illisible.', 'danger') } }} />
             <div className="flex-1 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge tone="neutral"><span className="size-1.5 rounded-full" style={{ background: cat?.color }} />{cat?.name}</Badge>
