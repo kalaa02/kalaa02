@@ -5,7 +5,7 @@ import { useState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { act, toast } from '../data/store'
 import { patchProduct, saveCatalogLists, saveCategory, setDiscountPrice, setPurchasePrice, setProductCategory, setSalePrice, setSellableStock, updateLotInfo } from '../data/services'
-import { DEFAULT_FORMS, describeQty, isExpired, normalize, suggestUnitName, todayISO, unitTitle, unitWord } from '../domain/rules'
+import { DEFAULT_FORMS, describeQty, isExpired, normalize, suggestUnitName, todayISO, unitTitle, unitWord, maxExpiryISO } from '../domain/rules'
 import { dateFr } from '../domain/format'
 import { cx } from '../components/ui'
 import type { AppState, PackagingPreset, Product, ProductUnit, UnitType } from '../domain/types'
@@ -123,11 +123,11 @@ export function ExpiryCell({ s, p, editable, pending, setPending, onOpen }: {
   if (lots.length === 1) {
     const l = lots[0]
     if (!editable) return <span className="text-sm text-slate-600 whitespace-nowrap">{dateFr(l.expiryDate)}</span>
-    return <CommitInput type="date" value={l.expiryDate} aria-label={`Péremption de ${p.name}`} className="w-36 min-w-36"
+    return <CommitInput type="date" max={maxExpiryISO()} value={l.expiryDate} aria-label={`Péremption de ${p.name}`} className="w-36 min-w-36"
       onCommit={(v) => v ? act((d, ctx) => { updateLotInfo(d, ctx, l.id, { expiryDate: v }); return true }, { success: 'Péremption modifiée.' }) ?? false : false} />
   }
   if (!editable) return <span className="text-xs text-slate-400">—</span>
-  return <input type="date" value={pending} min={todayISO()} onClick={stop} onChange={(e) => setPending(e.target.value)} aria-label={`Péremption du stock à ajouter pour ${p.name}`}
+  return <input type="date" max={maxExpiryISO()} value={pending} min={todayISO()} onClick={stop} onChange={(e) => setPending(e.target.value)} aria-label={`Péremption du stock à ajouter pour ${p.name}`}
     title="Pas encore de lot : date du stock que vous allez ajouter" className={cx(cell, 'w-36 min-w-36 text-slate-500', pending && 'text-navy')} />
 }
 

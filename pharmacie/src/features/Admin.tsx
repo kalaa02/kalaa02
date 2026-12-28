@@ -1,5 +1,5 @@
 import { productFormStyle } from './productDraft'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { TextSizeControl } from '../app/textSize'
 import { Database, Download, KeyRound, RefreshCw, FileSpreadsheet, Pencil, Plus, Power, Rocket, Settings, ShieldCheck, Upload, Users } from 'lucide-react'
@@ -104,7 +104,7 @@ function TeamTab() {
         </Card>
         <Card className="p-6">
           <h3 className="flex items-center gap-2 font-semibold text-navy"><RefreshCw className="size-4" /> Mise à jour</h3>
-          <p className="mt-1 text-sm text-slate-500">Version installée : <b>{__APP_VERSION__}</b>. Vos données ne sont pas touchées.</p>
+          <VersionInfo />
           <Button className="mt-4 w-full" variant="secondary" icon={RefreshCw} onClick={checkUpdate}>Rechercher une mise à jour</Button>
         </Card>
         <Card className="p-6">
@@ -113,6 +113,25 @@ function TeamTab() {
           <Link to="/presence" className="mt-3 inline-block text-sm font-medium text-primary underline">Ouvrir la présence</Link>
         </Card>
       </div>
+    </div>
+  )
+}
+
+/** Version de cet appareil et dernière version publiée : pour voir d'un coup d'œil si un téléphone est en retard. */
+function VersionInfo() {
+  const [latest, setLatest] = useState<{ version: string; date?: string } | null | 'off'>(null)
+  useEffect(() => {
+    fetch(`https://kalaa02.github.io/kalaa02/updates/latest.json?t=${Date.now()}`, { cache: 'no-store' }).then((r) => r.json()).then(setLatest).catch(() => setLatest('off'))
+  }, [])
+  const mine = __BUILD_ID__.slice(0, 7)
+  const late = latest && latest !== 'off' && latest.version !== __BUILD_ID__
+  return (
+    <div className="mt-2 space-y-1 text-sm text-slate-500">
+      <p>Cet appareil : <b>{__APP_VERSION__}</b> <span className="font-mono text-xs">({mine})</span></p>
+      {latest === 'off' ? <p className="text-xs">Dernière version publiée : hors connexion.</p>
+        : latest && <p>Dernière publiée : {latest.date ? dateTimeFr(latest.date) : ''} <span className="font-mono text-xs">({latest.version.slice(0, 7)})</span></p>}
+      {latest && latest !== 'off' && <p className={late ? 'font-medium text-amber-700' : 'font-medium text-success'}>{late ? 'Cet appareil n’est pas à jour.' : 'Cet appareil est à jour.'}</p>}
+      <p className="text-xs">Vos données ne sont pas touchées par une mise à jour.</p>
     </div>
   )
 }

@@ -13,7 +13,7 @@ import { act, getState, useStore } from '../data/store'
 import { addOpeningStock, findDuplicates, saveCatalogLists, saveCategory, saveProduct, setDiscountPrice, setSellableStock, updateLotInfo, type ProductInput } from '../data/services'
 import { LotInfoModal } from './ProductDetail'
 import { productLabel, useCan } from '../data/selectors'
-import { CATEGORY_COLORS, DEFAULT_FORMS, describeQty, isExpired, sellableQty, suggestUnitName, unitTitle, unitWord } from '../domain/rules'
+import { CATEGORY_COLORS, DEFAULT_FORMS, describeQty, isExpired, sellableQty, suggestUnitName, unitTitle, unitWord, maxExpiryISO, expiryTooFar } from '../domain/rules'
 import { dateFr, money } from '../domain/format'
 import { findByCode, parseGs1, productCode } from '../domain/gs1'
 import { toast } from '../data/store'
@@ -126,7 +126,7 @@ export function ProductFormClassic({ product, onClose, onSaved, initialName, ini
   const [fixInfo, setFixInfo] = useState({ expiry: '', reason: '' })
   const targets = activeLocs.filter((l) => fix[l.id] !== undefined && fix[l.id].trim() !== '').map((l) => ({ l, target: int(fix[l.id]) * factor(fixU) }))
   const rises = targets.some(({ l, target }) => target > currentAt(l.id))
-  const fixError = rises && !hasValidLot && !fixInfo.expiry ? 'Indiquez la péremption du stock ajouté.' : ''
+  const fixError = rises && !hasValidLot && !fixInfo.expiry ? 'Indiquez la péremption du stock ajouté.' : expiryTooFar(fixInfo.expiry)
 
   const [more, setMore] = useState(!!product)
   const [ack, setAck] = useState(false)
@@ -200,8 +200,9 @@ export function ProductFormClassic({ product, onClose, onSaved, initialName, ini
   const close = () => { if (!product) clearProductDraft(); onClose() }
   const dups = useMemo(() => (f.name.length > 2 || f.barcodes.some((b) => b.trim().length >= 6) ? findDuplicates(getState(), `${f.name} ${f.dosage}`, f.barcodes.filter(Boolean), product?.id) : []), [f.name, f.dosage, f.barcodes, product?.id])
 
-  const stockError = canStock && stockRows.some((x) => x.qty && !x.expiry) ? 'Indiquez la date de péremption.' : ''
-  const invalid = !f.name.trim() || (dups.length > 0 && !product && !ack) || !!stockError || !!fixError || !!discError || (newCat !== null && !newCat.trim())
+  const stockError = canStock && stockRows.some((x) => x.qty && !x.expiry) ? 'Indiquez la date de péremption.' : canStock ? stockRows.map((x) => expiryTooFar(x.expiry)).find(Boolean) ?? '' : ''
+  const lotDateError = Object.values(lotDates).map((d) => expiryTooFar(d)).find(Boolean) ?? ''
+  const invalid = !!lotDateError || !f.name.trim() || (dups.length > 0 && !product && !ack) || !!stockError || !!fixError || !!discError || (newCat !== null && !newCat.trim())
 
   const save = (again: boolean) => {
     const input: ProductInput = { ...f, activeIngredient: f.activeIngredient.trim() || undefined, supplierId: f.supplierId || undefined, photo: f.photo || undefined, name: f.name.trim(), salePriceBase: Math.round(salePriceBase * 10000) / 10000, units, barcodes: f.barcodes, aliases: f.aliases.map((a) => a.trim()).filter(Boolean) }
@@ -410,7 +411,7 @@ export function ProductFormClassic({ product, onClose, onSaved, initialName, ini
                       onChange={(e) => { setPriceUnit(stockUnit); setPrice(e.target.value) }} className={cx(num(price) > 0 && num(x.cost) >= Math.round(salePriceBase * factor(stockUnit)) && 'ring-red-300')} />
                       : <span className="flex h-10 items-center px-3 text-sm text-slate-400 tabular">{num(price) ? `= ${money(Math.round(salePriceBase * factor(stockUnit)))}` : '—'}</span>}
                   </Field>
-                  <Field label={i === 0 ? 'Péremption' : ''} error={x.qty && !x.expiry ? 'Obligatoire' : undefined} className="col-span-5 sm:col-span-1"><Input type="date" value={x.expiry} onChange={(e) => setRow(i, { expiry: e.target.value })} aria-label={`Péremption ${i + 1}`} /></Field>
+                  <Field label={i === 0 ? 'Péremption' : ''} error={x.qty && !x.expiry ? 'Obligatoire' : expiryTooFar(x.expiry) || undefined} className="col-span-5 sm:col-span-1"><Input type="date" max={maxExpiryISO()} value={x.expiry} onChange={(e) => setRow(i, { expiry: e.target.value })} aria-label={`Péremption ${i + 1}`} /></Field>
                   {stock.rows.length > 1 ? <Button type="button" variant="ghost" aria-label="Retirer cette date" onClick={() => setStock({ ...stock, rows: stock.rows.filter((_, k) => k !== i) })}><Trash2 className="size-4" /></Button> : <span className="w-10" />}
                   {x.batch && <p className="col-span-6 sm:col-span-5 -mt-1 text-xs text-slate-500">Lot {x.batch}</p>}
                 </div>
@@ -428,11 +429,12 @@ export function ProductFormClassic({ product, onClose, onSaved, initialName, ini
         {product && editLots.length > 0 && can('lot.edit') && (
           <div className="rounded-2xl bg-slate-50 ring-1 ring-slate-200 p-4">
             <p className="text-sm font-medium text-navy"><CalendarClock className="inline size-4 mr-1.5 -mt-0.5" />Dates de péremption</p>
+            {lotDateError && <p className="mt-1 text-xs text-danger">{lotDateError}</p>}
             <div className="mt-2 space-y-2">
               {editLots.map(({ l, qty }) => (
                 <div key={l.id} className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="w-40 text-slate-600">{describeQty(product, qty)}{l.batchNumber && <span className="block text-xs text-slate-400">lot {l.batchNumber}</span>}</span>
-                  <Input type="date" value={lotDates[l.id] ?? l.expiryDate} onChange={(e) => setLotDates({ ...lotDates, [l.id]: e.target.value })} className="!w-44" aria-label={`Péremption du lot ${l.batchNumber ?? ''}`} />
+                  <Input type="date" max={maxExpiryISO()} value={lotDates[l.id] ?? l.expiryDate} onChange={(e) => setLotDates({ ...lotDates, [l.id]: e.target.value })} className="!w-44" aria-label={`Péremption du lot ${l.batchNumber ?? ''}`} />
                   <Button type="button" size="sm" variant="ghost" onClick={() => setSplitLotId(l.id)}>Une partie a une autre date</Button>
                 </div>
               ))}
@@ -462,7 +464,7 @@ export function ProductFormClassic({ product, onClose, onSaved, initialName, ini
               })}
             </div>
             <div className="mt-3 grid sm:grid-cols-2 gap-3">
-              {rises && <Field label={hasValidLot ? 'Péremption (si nouveau lot)' : 'Péremption du stock ajouté'} error={fixError || undefined}><Input type="date" value={fixInfo.expiry} min={today} onChange={(e) => setFixInfo({ ...fixInfo, expiry: e.target.value })} /></Field>}
+              {rises && <Field label={hasValidLot ? 'Péremption (si nouveau lot)' : 'Péremption du stock ajouté'} error={fixError || undefined}><Input type="date" max={maxExpiryISO()} value={fixInfo.expiry} min={today} onChange={(e) => setFixInfo({ ...fixInfo, expiry: e.target.value })} /></Field>}
               {targets.length > 0 && <Field label="Motif" className={rises ? '' : 'sm:col-span-2'}><Input value={fixInfo.reason} onChange={(e) => setFixInfo({ ...fixInfo, reason: e.target.value })} placeholder="Ex. : comptage du rayon" /></Field>}
             </div>
             <p className="mt-2 text-xs text-slate-500">

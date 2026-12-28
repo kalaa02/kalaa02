@@ -19,7 +19,14 @@ if (getState().cloud?.connected) import('./data/cloud').then((m) => m.resume()).
 // Application Android : mise à jour sans réinstaller l'APK
 import('./app/liveUpdate').then((m) => m.initLiveUpdate()).catch(() => {})
 
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+// Service worker : site web seulement. Dans l'APK, il servirait l'ancienne version gardée en cache
+// au lieu de la version installée par la mise à jour : on le retire, avec son cache.
+const nativeApp = !!(window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+if (nativeApp && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => void r.unregister())).catch(() => {})
+  if ('caches' in window) caches.keys().then((ks) => ks.forEach((k) => void caches.delete(k))).catch(() => {})
+}
+if ('serviceWorker' in navigator && import.meta.env.PROD && !nativeApp) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
       // Vérifie les mises à jour quand l'app revient au premier plan.

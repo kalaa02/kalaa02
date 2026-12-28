@@ -92,13 +92,20 @@ export function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement
 export function Modal({ open, onClose, title, subtitle, children, footer, size = 'md' }:
   { open: boolean; onClose: () => void; title: ReactNode; subtitle?: ReactNode; children: ReactNode; footer?: ReactNode; size?: 'sm' | 'md' | 'lg' | 'xl' }) {
   const ref = useRef<HTMLDivElement>(null)
+  // onClose change à chaque rendu chez l'appelant : on le garde dans une référence pour ne
+  // placer le curseur sur le premier champ qu'à l'ouverture (sinon il y revenait à chaque frappe).
+  const closeRef = useRef(onClose)
+  useEffect(() => { closeRef.current = onClose })
   useEffect(() => {
     if (!open) return
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', onKey)
     ref.current?.querySelector<HTMLElement>('input,select,textarea,button[data-autofocus]')?.focus()
+  }, [open])
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && closeRef.current()
+    window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
+  }, [open])
   if (!open) return null
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6" role="dialog" aria-modal>
