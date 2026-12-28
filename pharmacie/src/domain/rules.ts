@@ -102,6 +102,16 @@ export function todayISO(now = new Date()): string {
 export const dayOf = (iso: string) => todayISO(new Date(iso))
 
 /** RG-001 : un lot dont la date est dépassée est non vendable. */
+/** Durée maximale acceptée entre aujourd'hui et une péremption (au-delà : erreur de saisie probable). */
+export const MAX_EXPIRY_YEARS = 7
+export function maxExpiryISO(today = todayISO()): string {
+  return `${Number(today.slice(0, 4)) + MAX_EXPIRY_YEARS}${today.slice(4)}`.replace(/-02-29$/, '-02-28')
+}
+/** Message d'erreur si la péremption dépasse aujourd'hui + 7 ans, sinon chaîne vide. */
+export function expiryTooFar(dateISO: string | undefined, today = todayISO()): string {
+  return dateISO && dateISO > maxExpiryISO(today) ? `Péremption trop lointaine : au plus ${MAX_EXPIRY_YEARS} ans après aujourd'hui (${maxExpiryISO(today).split('-').reverse().join('/')}). Vérifiez l'année.` : ''
+}
+
 export function isExpired(lot: Pick<Lot, 'expiryDate'>, today = todayISO()): boolean {
   return lot.expiryDate < today
 }

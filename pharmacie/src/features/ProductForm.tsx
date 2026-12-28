@@ -16,7 +16,7 @@ import { LotInfoModal } from './ProductDetail'
 import { productLabel, useCan, useMe } from '../data/selectors'
 import { ProductFormClassic } from './ProductFormClassic'
 import { productFormStyle } from './productDraft'
-import { CATEGORY_COLORS, DEFAULT_FORMS, describeQty, isExpired, sellableQty, suggestUnitName, unitTitle, unitWord } from '../domain/rules'
+import { CATEGORY_COLORS, DEFAULT_FORMS, describeQty, isExpired, sellableQty, suggestUnitName, unitTitle, unitWord, maxExpiryISO, expiryTooFar } from '../domain/rules'
 import { dateFr, money } from '../domain/format'
 import { findByCode, parseGs1, productCode } from '../domain/gs1'
 import { toast } from '../data/store'
@@ -169,7 +169,7 @@ function ProductFormSteps({ product, onClose, onSaved, initialName, initialBarco
   const [fixInfo, setFixInfo] = useState({ expiry: '', reason: '' })
   const targets = activeLocs.filter((l) => fix[l.id] !== undefined && fix[l.id].trim() !== '').map((l) => ({ l, target: int(fix[l.id]) * factor(fixU) }))
   const rises = targets.some(({ l, target }) => target > currentAt(l.id))
-  const fixError = rises && !hasValidLot && !fixInfo.expiry ? 'Indiquez la péremption du stock ajouté.' : ''
+  const fixError = rises && !hasValidLot && !fixInfo.expiry ? 'Indiquez la péremption du stock ajouté.' : expiryTooFar(fixInfo.expiry)
 
   const [more, setMore] = useState(!!product)
   const [ack, setAck] = useState(false)
@@ -243,8 +243,9 @@ function ProductFormSteps({ product, onClose, onSaved, initialName, initialBarco
   const close = () => { if (!product) clearProductDraft(); onClose() }
   const dups = useMemo(() => (f.name.length > 2 || f.barcodes.some((b) => b.trim().length >= 6) ? findDuplicates(getState(), `${f.name} ${f.dosage}`, f.barcodes.filter(Boolean), product?.id) : []), [f.name, f.dosage, f.barcodes, product?.id])
 
-  const stockError = canStock && stockRows.some((x) => x.qty && !x.expiry) ? 'Indiquez la date de péremption.' : ''
-  const invalid = !f.name.trim() || (dups.length > 0 && !product && !ack) || !!stockError || !!fixError || !!discError || (newCat !== null && !newCat.trim())
+  const stockError = canStock && stockRows.some((x) => x.qty && !x.expiry) ? 'Indiquez la date de péremption.' : canStock ? stockRows.map((x) => expiryTooFar(x.expiry)).find(Boolean) ?? '' : ''
+  const lotDateError = Object.values(lotDates).map((d) => expiryTooFar(d)).find(Boolean) ?? ''
+  const invalid = !!lotDateError || !f.name.trim() || (dups.length > 0 && !product && !ack) || !!stockError || !!fixError || !!discError || (newCat !== null && !newCat.trim())
 
   const save = (again: boolean) => {
     const input: ProductInput = { ...f, activeIngredient: f.activeIngredient.trim() || undefined, supplierId: f.supplierId || undefined, photo: f.photo || undefined, name: f.name.trim(), salePriceBase: Math.round(salePriceBase * 10000) / 10000, units, barcodes: f.barcodes, aliases: f.aliases.map((a) => a.trim()).filter(Boolean) }
@@ -420,7 +421,7 @@ function ProductFormSteps({ product, onClose, onSaved, initialName, initialBarco
               </div>
               {s.locations.filter((l) => l.active).length > 1 && <Select value={stock.locationId} onChange={(e) => setStock({ ...stock, locationId: e.target.value })} className="mt-2" aria-label="Emplacement">{s.locations.filter((l) => l.active).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</Select>}
             </Field>}
-            <Field label={i === 0 ? <N n={stockNo + 2} t="Péremption" req={int(x.qty) > 0} /> : 'Péremption'} error={x.qty && int(x.qty) > 0 && !x.expiry ? 'Obligatoire quand il y a du stock' : undefined}>
+            <Field label={i === 0 ? <N n={stockNo + 2} t="Péremption" req={int(x.qty) > 0} /> : 'Péremption'} error={x.qty && int(x.qty) > 0 && !x.expiry ? 'Obligatoire quand il y a du stock' : expiryTooFar(x.expiry) || undefined}>
               <ExpiryInput value={x.expiry} onChange={(iso) => setRow(i, { expiry: iso })} label={`Péremption ${i + 1}`} />
               {x.batch && <span className="mt-1 block text-xs text-slate-500">Lot {x.batch}{x.expiry && x.expiry.slice(8) !== new Date(Date.UTC(+x.expiry.slice(0, 4), +x.expiry.slice(5, 7), 0)).toISOString().slice(8, 10) ? ` · ${dateFr(x.expiry)}` : ''}</span>}
             </Field>
@@ -447,11 +448,12 @@ function ProductFormSteps({ product, onClose, onSaved, initialName, initialBarco
         {product && editLots.length > 0 && can('lot.edit') && (
           <div className="rounded-2xl bg-slate-50 ring-1 ring-slate-200 p-4">
             <p className="text-sm font-medium text-navy"><CalendarClock className="inline size-4 mr-1.5 -mt-0.5" />Dates de péremption</p>
+            {lotDateError && <p className="mt-1 text-xs text-danger">{lotDateError}</p>}
             <div className="mt-2 space-y-2">
               {editLots.map(({ l, qty }) => (
                 <div key={l.id} className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="w-40 text-slate-600">{describeQty(product, qty)}{l.batchNumber && <span className="block text-xs text-slate-400">lot {l.batchNumber}</span>}</span>
-                  <Input type="date" value={lotDates[l.id] ?? l.expiryDate} onChange={(e) => setLotDates({ ...lotDates, [l.id]: e.target.value })} className="!w-44" aria-label={`Péremption du lot ${l.batchNumber ?? ''}`} />
+                  <Input type="date" max={maxExpiryISO()} value={lotDates[l.id] ?? l.expiryDate} onChange={(e) => setLotDates({ ...lotDates, [l.id]: e.target.value })} className="!w-44" aria-label={`Péremption du lot ${l.batchNumber ?? ''}`} />
                   <Button type="button" size="sm" variant="ghost" onClick={() => setSplitLotId(l.id)}>Une partie a une autre date</Button>
                 </div>
               ))}
@@ -481,7 +483,7 @@ function ProductFormSteps({ product, onClose, onSaved, initialName, initialBarco
               })}
             </div>
             <div className="mt-3 grid sm:grid-cols-2 gap-3">
-              {rises && <Field label={hasValidLot ? 'Péremption (si nouveau lot)' : 'Péremption du stock ajouté'} error={fixError || undefined}><Input type="date" value={fixInfo.expiry} min={today} onChange={(e) => setFixInfo({ ...fixInfo, expiry: e.target.value })} /></Field>}
+              {rises && <Field label={hasValidLot ? 'Péremption (si nouveau lot)' : 'Péremption du stock ajouté'} error={fixError || undefined}><Input type="date" max={maxExpiryISO()} value={fixInfo.expiry} min={today} onChange={(e) => setFixInfo({ ...fixInfo, expiry: e.target.value })} /></Field>}
               {targets.length > 0 && <Field label="Motif" className={rises ? '' : 'sm:col-span-2'}><Input value={fixInfo.reason} onChange={(e) => setFixInfo({ ...fixInfo, reason: e.target.value })} placeholder="Ex. : comptage du rayon" /></Field>}
             </div>
             <p className="mt-2 text-xs text-slate-500">

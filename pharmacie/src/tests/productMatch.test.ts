@@ -261,3 +261,17 @@ describe('fiche produit par personne', () => {
     expect(productFormStyle(u)).toBe('steps')
   })
 })
+
+describe('péremption au plus 7 ans', () => {
+  it('refuse une date au-delà de aujourd’hui + 7 ans', async () => {
+    const { expiryTooFar, maxExpiryISO } = await import('../domain/rules')
+    expect(maxExpiryISO('2026-12-28')).toBe('2033-12-28')
+    expect(maxExpiryISO('2028-02-29')).toBe('2035-02-28')
+    expect(expiryTooFar('2033-12-28', '2026-12-28')).toBe('')
+    expect(expiryTooFar('2033-12-29', '2026-12-28')).toMatch(/trop lointaine/)
+    const { s, ctx, loc } = setup()
+    const p = S.saveProduct(s, ctx, { name: 'Testine', dosage: '', form: 'Comprimé', categoryId: s.categories[0].id, salePriceBase: 10, threshold: 0, controlled: false, barcodes: [], aliases: [], units: [{ unitType: 'unit', factorToBaseUnit: 1, isDefaultSaleUnit: true }] })
+    const far = `${new Date().getFullYear() + 8}-01-31`
+    expect(() => S.addOpeningStock(s, ctx, { productId: p.id, quantityBase: 5, expiryDate: far, purchasePriceBase: 1, locationId: loc })).toThrow(/trop lointaine/)
+  })
+})
