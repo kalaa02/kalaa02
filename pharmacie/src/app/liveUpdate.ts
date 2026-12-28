@@ -71,3 +71,19 @@ export async function applyNow() {
 }
 
 export const isNativeApp = async () => !!(await updater().catch(() => null))
+
+/** Bouton « Rechercher une mise à jour » : APK (sans réinstaller) ou site web (rechargement). */
+export async function checkUpdate() {
+  // application Android : nouvelle version téléchargée depuis le site, sans réinstaller l'APK
+  if (await isNativeApp()) { await checkLiveUpdate(true); return }
+  if (!navigator.onLine) return toast('Pas de connexion Internet.', 'danger')
+  try {
+    const html = await (await fetch('./index.html', { cache: 'no-store' })).text()
+    const current = [...document.scripts].map((x) => x.getAttribute('src')).find((x) => x?.includes('assets/index-'))
+    if (current && html.includes(current.replace(/^\.\//, ''))) return toast('Vous avez déjà la dernière version.', 'success')
+    const reg = await navigator.serviceWorker?.getRegistration()
+    await reg?.update()
+    toast('Nouvelle version trouvée : rechargement…', 'info')
+    setTimeout(() => location.reload(), 800)
+  } catch { toast('Vérification impossible. Réessayez plus tard.', 'danger') }
+}

@@ -115,6 +115,7 @@ export function Layout() {
           <button onClick={logout} className="rounded-lg p-2 text-white/70 hover:bg-white/10 hover:text-white" title="Se déconnecter" aria-label="Se déconnecter"><LogOut className="size-4" /></button>
         </div>
         <TextSizeControl dark className="mt-2 px-1" />
+        <button onClick={() => void import('./liveUpdate').then((m) => m.checkUpdate())} className="mt-1 flex w-full items-center gap-2 rounded-lg px-1 py-1.5 text-xs text-white/70 hover:bg-white/10 hover:text-white"><RefreshCcw className="size-3.5" /> Rechercher une mise à jour</button>
       </div>
     </div>
   )
@@ -252,6 +253,9 @@ function AccountRow({ me, onClose }: { me: NonNullable<ReturnType<typeof useMe>>
         </div>
       </div>
       <TextSizeControl className="mt-3" />
+      <button onClick={() => void import('./liveUpdate').then((m) => m.checkUpdate())} className="mt-3 w-full flex items-center justify-center gap-2 h-11 rounded-xl text-sm font-medium text-primary bg-white ring-1 ring-primary/30 active:bg-primary-50">
+        <RefreshCcw className="size-4" /> Rechercher une mise à jour
+      </button>
       <button onClick={() => { onClose(); logout() }} className="mt-3 w-full flex items-center justify-center gap-2 h-11 rounded-xl text-sm font-medium text-danger bg-white ring-1 ring-red-200 active:bg-red-50">
         <LogOut className="size-4" /> Se déconnecter
       </button>
